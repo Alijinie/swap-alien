@@ -1,23 +1,36 @@
 export const ALIEN_DECIMALS = 9;
-export const USDC_DECIMALS = 6;
+export const USD_DECIMALS = 6;
+export const SOL_DECIMALS = 9;
 export const ALIEN_UNIT = 10n ** BigInt(ALIEN_DECIMALS); // 1 ALIEN = 1,000,000,000 base units
-export const USDC_UNIT = 10n ** BigInt(USDC_DECIMALS); // 1 USDC = 1,000,000 base units
+export const USD_UNIT = 10n ** BigInt(USD_DECIMALS); // $1.00 = 1,000,000 micro-USD units
+export const SOL_UNIT = 10n ** BigInt(SOL_DECIMALS); // 1 SOL = 1,000,000,000 lamports
 
 /**
- * Swap rate: 0.1001 USDC per 1 ALIEN.
- * 0.1001 USDC = 100,100 USDC base units (6 decimals); 1 ALIEN = 1e9 base units (9 decimals).
+ * Valuation: $0.1001 per 1 ALIEN.
+ * $0.1001 = 100,100 micro-USD units (6 decimals); 1 ALIEN = 1e9 base units (9 decimals).
  */
-export const PRICE_USDC_UNITS_PER_ALIEN_UNIT = 100100n;
-export const USDC_PER_ALIEN_DISPLAY = '0.1001';
+export const PRICE_USD_UNITS_PER_ALIEN_UNIT = 100100n;
+export const USD_PER_ALIEN_DISPLAY = '0.1001';
 
-export const USDC_MINT_DEFAULT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
+// Sanity bounds for live SOL/USD spot feed ($1.00 to $100,000.00 per SOL).
+export const MIN_SOL_USD_MICROS = 1_000_000n;
+export const MAX_SOL_USD_MICROS = 100_000_000_000n;
+
+// Maximum allowed drift (in percent) between client quoted SOL/USD price and order creation snapshot.
+export const MAX_PRICE_DRIFT_PERCENT = 2n;
+
+// Minimum rent-exempt balance for a new empty Solana system account (0 bytes).
+export const MIN_NEW_ACCOUNT_RENT_LAMPORTS = 890_880n;
+
+export const WSOL_MINT_DEFAULT = 'So11111111111111111111111111111111111111112';
+export const DEFAULT_TREASURY_OWNER = 'FtL6v99sDn627cB7GUzg5Xke7SdawmSw8ELErxKYXWBb';
 export const DEFAULT_MINIAPP_ADDRESS = '';
 export const DEFAULT_SSO_BASE_URL = 'https://sso.alien-api.com';
 export const SUPPORTED_WEBHOOK_VERSION = '3';
 
-export const DEFAULT_MAX_USDC_UNITS_PER_TX = 1_000_000n; // 1 USDC
-export const DEFAULT_MAX_USDC_UNITS_PER_USER = 1_000_000n; // 1 USDC lifetime
-export const DEFAULT_MIN_USDC_UNITS = 10_000n; // 0.01 USDC
+export const DEFAULT_MAX_USD_UNITS_PER_TX = 1_000_000n; // $1.00 equivalent
+export const DEFAULT_MAX_USD_UNITS_PER_USER = 1_000_000n; // $1.00 lifetime equivalent
+export const DEFAULT_MIN_USD_UNITS = 10_000n; // $0.01 equivalent
 export const DEFAULT_ORDER_TTL_SECONDS = 900; // 15 minutes (payment UI times out at 2 min)
 export const DEFAULT_MAX_PENDING_ORDERS = 3;
 export const DEFAULT_PRIORITY_FEE_MICROLAMPORTS = 2_000;
@@ -41,18 +54,18 @@ function parseIntEnv(value, fallback, min, max) {
 
 export function getLimits(env) {
   const maxUserUnits = parseBigIntEnv(
-    env?.MAX_USDC_UNITS_PER_USER,
-    DEFAULT_MAX_USDC_UNITS_PER_USER,
+    env?.MAX_USD_UNITS_PER_USER ?? env?.MAX_USDC_UNITS_PER_USER,
+    DEFAULT_MAX_USD_UNITS_PER_USER,
   );
   let maxTxUnits = parseBigIntEnv(
-    env?.MAX_USDC_UNITS_PER_TX,
-    DEFAULT_MAX_USDC_UNITS_PER_TX,
+    env?.MAX_USD_UNITS_PER_TX ?? env?.MAX_USDC_UNITS_PER_TX,
+    DEFAULT_MAX_USD_UNITS_PER_TX,
   );
   if (maxTxUnits > maxUserUnits) maxTxUnits = maxUserUnits;
 
   let minPayoutUnits = parseBigIntEnv(
-    env?.MIN_USDC_UNITS,
-    DEFAULT_MIN_USDC_UNITS,
+    env?.MIN_USD_UNITS ?? env?.MIN_USDC_UNITS,
+    DEFAULT_MIN_USD_UNITS,
   );
   if (minPayoutUnits > maxTxUnits) minPayoutUnits = 1n;
 
@@ -85,8 +98,12 @@ export function getPaymentRecipient(env) {
   return override || getMiniappAddress(env);
 }
 
-export function getUsdcMint(env) {
-  return String(env?.USDC_MINT ?? '').trim() || USDC_MINT_DEFAULT;
+export function getWsolMint(env) {
+  return String(env?.WSOL_MINT ?? '').trim() || WSOL_MINT_DEFAULT;
+}
+
+export function getDefaultTreasuryOwner(env) {
+  return String(env?.TREASURY_OWNER ?? '').trim() || DEFAULT_TREASURY_OWNER;
 }
 
 export function getAdminAlienIds(env) {

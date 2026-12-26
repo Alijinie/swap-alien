@@ -26,20 +26,20 @@ export function statusPresentation(status: OrderStatus): {
         label: "Payment confirmed",
         tone: "info",
         description:
-          "Your ALIEN payment is confirmed. We're sending your USDC payout now.",
+          "Your ALIEN payment is confirmed. We're sending your SOL payout now.",
       };
     case "payout_submitted":
       return {
-        label: "Sending USDC",
+        label: "Sending SOL",
         tone: "info",
         description:
-          "Your USDC payout is on Solana and waiting for confirmation.",
+          "Your SOL payout is on Solana and waiting for confirmation.",
       };
     case "completed":
       return {
         label: "Completed",
         tone: "success",
-        description: "USDC has been sent to your Alien Solana wallet.",
+        description: "SOL has been sent to your Alien Solana wallet.",
       };
     case "cancelled":
       return {
@@ -59,21 +59,21 @@ export function statusPresentation(status: OrderStatus): {
         label: "Payment failed",
         tone: "danger",
         description:
-          "The ALIEN payment failed on-chain, so no USDC payout was made.",
+          "The ALIEN payment failed on-chain, so no SOL payout was made.",
       };
     case "payout_failed":
       return {
         label: "Payout delayed",
         tone: "danger",
         description:
-          "Your payment was received, but the automatic USDC payout failed. An admin can retry the payout; you will not be asked to pay again.",
+          "Your payment was received, but the automatic SOL payout failed. An admin can retry the payout; you will not be asked to pay again.",
       };
     case "late_payment":
       return {
         label: "Late payment",
         tone: "danger",
         description:
-          "Your payment arrived after the order expired. An admin will review it and either send your USDC or refund it.",
+          "Your payment arrived after the order expired. An admin will review it and either send your SOL or refund it.",
       };
     default:
       return {

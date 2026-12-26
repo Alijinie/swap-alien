@@ -4,9 +4,9 @@ import { assetPath } from "@/lib/assets";
 import { Providers } from "./providers";
 import "./globals.css";
 
-const title = "Swap Alien — Turn ALIEN into Solana USDC";
+const title = "Swap Alien — Turn ALIEN into Solana SOL";
 const description =
-  "Sell native Aliencoin for mainnet Solana USDC at a fixed 0.1001 USDC per ALIEN. USDC is paid automatically to your Alien Solana wallet after your payment confirms.";
+  "Sell native Aliencoin for native Solana SOL valued at $0.1001 per ALIEN using live SOL/USD spot pricing. SOL is paid automatically to your Alien Solana wallet after your payment confirms.";
 
 export const metadata: Metadata = {
   title,

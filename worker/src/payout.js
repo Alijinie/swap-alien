@@ -1,6 +1,11 @@
-import { getLimits, getUsdcMint } from './config.js';
-import { formatUsdcUnits } from './pricing.js';
 import {
+  MIN_NEW_ACCOUNT_RENT_LAMPORTS,
+  getLimits,
+  getWsolMint,
+} from './config.js';
+import { formatSolLamports, formatUsdUnits } from './pricing.js';
+import {
+  MIN_DELEGATE_SOL_FOR_UNWRAP,
   PayoutConfigError,
   broadcastRawTransaction,
   buildSignedPayoutTransaction,
@@ -10,6 +15,7 @@ import {
   getCurrentBlockHeight,
   getDelegatePubkey,
   getSignatureStatus,
+  getSolBalance,
   hasDelegateSecret,
 } from './solana.js';
 import {
@@ -76,7 +82,7 @@ async function persistSubmittedTransaction(
   env,
   invoice,
   txInfo,
-  blockHeight,
+  _blockHeight,
   now,
 ) {
   const result = await env.DB.prepare(
@@ -115,10 +121,17 @@ async function submitNewPayout(env, order, now, connection) {
     };
   }
 
-  const treasury = await getTreasurySettings(env.DB);
+  const amount = BigInt(order.sol_lamports ?? '0');
+  if (amount <= 0n) {
+    throw new Error(
+      'Order has no SOL payout amount recorded. Review this order manually in Admin.',
+    );
+  }
+
+  const treasury = await getTreasurySettings(env.DB, env);
   if (!treasury.owner || !treasury.tokenAccount) {
     throw new PayoutConfigError(
-      'Treasury USDC account is not configured. Set it up in Admin.',
+      'Treasury wSOL account is not configured. Set it up in Admin.',
     );
   }
   if (!hasDelegateSecret(env)) {
@@ -131,35 +144,59 @@ async function submitNewPayout(env, order, now, connection) {
     throw new PayoutConfigError('Delegate public key is not configured.');
   }
 
-  const expectedMint = getUsdcMint(env);
-  const tokenState = await fetchTokenAccountState(env, treasury.tokenAccount, {
-    expectedOwner: treasury.owner,
-    expectedMint,
-  });
-  if (tokenState.isFrozen) {
-    throw new Error('Treasury USDC token account is frozen.');
+  const expectedMint = getWsolMint(env);
+  let tokenState;
+  try {
+    tokenState = await fetchTokenAccountState(env, treasury.tokenAccount, {
+      expectedOwner: treasury.owner,
+      expectedMint,
+    });
+  } catch (error) {
+    throw new Error(
+      `Treasury wSOL account (${treasury.tokenAccount}) is not ready: ${sanitizeErrorMessage(error)}. Wrap SOL in Admin first.`,
+    );
   }
-  const amount = BigInt(order.usdc_units);
+  if (tokenState.isFrozen) {
+    throw new Error('Treasury wSOL token account is frozen.');
+  }
   if (BigInt(tokenState.amount) < amount) {
     throw new Error(
-      `Treasury has ${formatUsdcUnits(tokenState.amount)} USDC but ${formatUsdcUnits(amount)} USDC is required.`,
+      `Treasury has ${formatSolLamports(tokenState.amount)} wSOL but ${formatSolLamports(amount)} SOL is required.`,
     );
   }
   if (!tokenState.delegate || tokenState.delegate !== delegatePubkey) {
     throw new Error(
-      'USDC delegate approval is missing or points to a different key. Approve the delegate in Admin.',
+      'wSOL delegate approval is missing or points to a different key. Approve the delegate in Admin.',
     );
   }
   if (BigInt(tokenState.delegatedAmount) < amount) {
     throw new Error(
-      `Delegate allowance is too low (${formatUsdcUnits(tokenState.delegatedAmount)} USDC). Approve more in Admin.`,
+      `Delegate allowance is too low (${formatSolLamports(tokenState.delegatedAmount)} SOL). Approve more in Admin.`,
     );
+  }
+
+  const delegateBalance = BigInt(await getSolBalance(connection, delegatePubkey));
+  if (delegateBalance < MIN_DELEGATE_SOL_FOR_UNWRAP) {
+    throw new Error(
+      `Delegate wallet has ${formatSolLamports(delegateBalance)} SOL; keep at least 0.0025 SOL for transient wSOL unwrap rent and fees.`,
+    );
+  }
+
+  if (amount < MIN_NEW_ACCOUNT_RENT_LAMPORTS) {
+    const recipientBalance = BigInt(
+      await getSolBalance(connection, order.payout_address),
+    );
+    if (recipientBalance + amount < MIN_NEW_ACCOUNT_RENT_LAMPORTS) {
+      throw new Error(
+        `Recipient wallet needs at least ${formatSolLamports(MIN_NEW_ACCOUNT_RENT_LAMPORTS)} SOL total to be rent-exempt on Solana.`,
+      );
+    }
   }
 
   const tx = await buildSignedPayoutTransaction(env, {
     sourceTokenAccount: treasury.tokenAccount,
     recipientOwner: order.payout_address,
-    amountUnits: order.usdc_units,
+    amountLamports: amount,
   });
 
   // Capture the block height before broadcasting so expiry checks are
@@ -418,7 +455,7 @@ export async function retryOrderByAdmin(env, invoice, now = Date.now()) {
       return {
         status: 409,
         body: {
-          error: `Cannot approve late payment: lifetime cap exceeded (${formatUsdcUnits(quota.remainingUnits)} USDC remaining).`,
+          error: `Cannot approve late payment: lifetime cap exceeded ($${formatUsdUnits(quota.remainingUnits)} remaining).`,
           quota,
         },
       };

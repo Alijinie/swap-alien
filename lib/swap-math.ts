@@ -1,31 +1,54 @@
 export const ALIEN_DECIMALS = 9;
-export const USDC_DECIMALS = 6;
+export const USD_DECIMALS = 6;
+export const SOL_DECIMALS = 9;
 export const ALIEN_UNIT = 10n ** BigInt(ALIEN_DECIMALS);
-export const USDC_UNIT = 10n ** BigInt(USDC_DECIMALS);
+export const USD_UNIT = 10n ** BigInt(USD_DECIMALS);
+export const SOL_UNIT = 10n ** BigInt(SOL_DECIMALS);
 
 /**
- * Price: 0.1001 USDC per 1 ALIEN.
- * In base units: 100100 USDC units per 1_000_000_000 ALIEN units.
+ * Valuation: $0.1001 per 1 ALIEN.
+ * In base units: 100100 micro-USD units per 1_000_000_000 ALIEN units.
  */
-export const PRICE_USDC_UNITS_PER_ALIEN_UNIT = 100100n;
+export const PRICE_USD_UNITS_PER_ALIEN_UNIT = 100100n;
 export const PRICE_ALIEN_UNIT_DENOMINATOR = ALIEN_UNIT;
 
-export function usdcUnitsForAlienUnits(alienUnits: bigint): bigint {
+/** Minimum rent-exempt balance for a new empty Solana wallet (0 bytes). */
+export const MIN_NEW_ACCOUNT_RENT_LAMPORTS = 890_880n;
+
+export function usdUnitsForAlienUnits(alienUnits: bigint): bigint {
   if (alienUnits <= 0n) return 0n;
   return (
-    (alienUnits * PRICE_USDC_UNITS_PER_ALIEN_UNIT) /
+    (alienUnits * PRICE_USD_UNITS_PER_ALIEN_UNIT) /
     PRICE_ALIEN_UNIT_DENOMINATOR
   );
 }
 
-/** Minimum ALIEN base units that yields exactly `usdcUnits` at 0.1001 USDC/ALIEN. */
-export function alienUnitsForUsdcUnits(usdcUnits: bigint): bigint {
-  if (usdcUnits <= 0n) return 0n;
-  const numerator = usdcUnits * PRICE_ALIEN_UNIT_DENOMINATOR;
+/** Minimum ALIEN base units that covers `usdUnits` micro-USD at $0.1001/ALIEN. */
+export function alienUnitsForUsdUnits(usdUnits: bigint): bigint {
+  if (usdUnits <= 0n) return 0n;
+  const numerator = usdUnits * PRICE_ALIEN_UNIT_DENOMINATOR;
   return (
-    (numerator + PRICE_USDC_UNITS_PER_ALIEN_UNIT - 1n) /
-    PRICE_USDC_UNITS_PER_ALIEN_UNIT
+    (numerator + PRICE_USD_UNITS_PER_ALIEN_UNIT - 1n) /
+    PRICE_USD_UNITS_PER_ALIEN_UNIT
   );
+}
+
+/** SOL lamports equivalent to `usdUnits` micro-USD at `solUsdMicros` (rounds down). */
+export function solLamportsForUsdUnits(
+  usdUnits: bigint,
+  solUsdMicros: bigint,
+): bigint {
+  if (usdUnits <= 0n || solUsdMicros <= 0n) return 0n;
+  return (usdUnits * SOL_UNIT) / solUsdMicros;
+}
+
+/** Minimum micro-USD required for `solLamports` at `solUsdMicros` (rounds up). */
+export function usdUnitsForSolLamports(
+  solLamports: bigint,
+  solUsdMicros: bigint,
+): bigint {
+  if (solLamports <= 0n || solUsdMicros <= 0n) return 0n;
+  return (solLamports * solUsdMicros + SOL_UNIT - 1n) / SOL_UNIT;
 }
 
 const DECIMAL_PATTERN = /^(?:\d+\.?\d*|\.\d+)$/;
@@ -90,11 +113,31 @@ export function formatUnits(
     : `${sign}${wholeFormatted}`;
 }
 
-export function formatUsdc(raw: string | bigint): string {
-  return formatUnits(raw, USDC_DECIMALS, {
+export function formatUsd(raw: string | bigint): string {
+  return formatUnits(raw, USD_DECIMALS, {
     minFractionDigits: 2,
     maxFractionDigits: 6,
   });
+}
+
+export function formatSolUnits(
+  raw: string | bigint,
+  maxFractionDigits = 6,
+): string {
+  return formatUnits(raw, SOL_DECIMALS, {
+    minFractionDigits: 0,
+    maxFractionDigits,
+  });
+}
+
+export function formatSolInput(lamports: bigint): string {
+  const whole = lamports / SOL_UNIT;
+  const fraction = (lamports % SOL_UNIT)
+    .toString()
+    .padStart(SOL_DECIMALS, "0")
+    .slice(0, 9)
+    .replace(/0+$/, "");
+  return fraction ? `${whole}.${fraction}` : `${whole}`;
 }
 
 export function formatAlien(raw: string | bigint): string {
@@ -104,8 +147,12 @@ export function formatAlien(raw: string | bigint): string {
   });
 }
 
-export function formatUsdcAmount(raw: string | bigint): string {
-  return `$${formatUsdc(raw)}`;
+export function formatUsdAmount(raw: string | bigint): string {
+  return `$${formatUsd(raw)}`;
+}
+
+export function formatSolAmount(raw: string | bigint): string {
+  return `${formatSolUnits(raw)} SOL`;
 }
 
 export function formatAlienAmount(raw: string | bigint): string {

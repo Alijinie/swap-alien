@@ -64,21 +64,33 @@ export class ApiError extends Error {
   }
 }
 
+export interface RateInfo {
+  usdPerAlien: string;
+  usdUnitsPerAlien: string;
+  solUsdMicros: string | null;
+  solUsdDisplay: string | null;
+  solPerAlien: string | null;
+  priceSource: string | null;
+  priceUpdatedAt: number | null;
+  alienDecimals: number;
+  usdDecimals: number;
+  solDecimals: number;
+}
+
 export interface SwapConfig {
   miniapp: string;
   providerAddress: string;
   paymentRecipient: string;
-  rate: {
-    usdcPerAlien: string;
-    usdcUnitsPerAlien: string;
-    alienDecimals: number;
-    usdcDecimals: number;
-  };
-  usdcMint: string;
-  maxUsdcPerTx: string;
-  maxUsdcPerUser: string;
-  minUsdcPayout: string;
-  maxAlienForOneUsdc: string;
+  treasuryOwner: string;
+  wsolMint: string;
+  rate: RateInfo;
+  priceError: string | null;
+  maxUsdPerTx: string;
+  maxUsdPerUser: string;
+  minUsdPayout: string;
+  maxSolPerTx: string | null;
+  minSolPayout: string | null;
+  maxAlienPerTx: string;
   testModeEnabled: boolean;
   adminEnabled: boolean;
 }
@@ -98,7 +110,9 @@ export interface Order {
   invoice: string;
   status: OrderStatus;
   alienUnits: string;
-  usdcUnits: string;
+  usdUnits: string;
+  solLamports: string;
+  solUsdMicros: string;
   payoutAddress: string;
   paymentTx: string | null;
   payoutTx: string | null;
@@ -137,14 +151,18 @@ export interface CreateOrderResponse {
 export interface AdminTreasurySummary {
   owner: string | null;
   tokenAccount: string | null;
-  usdcBalance: string | null;
+  isDefaultOwner?: boolean;
+  isDefaultTokenAccount?: boolean;
+  accountExists?: boolean;
+  wsolBalance: string | null;
+  nativeSolLamports?: string | null;
   delegate: string | null;
   delegatedAmount: string | null;
   accountOwner: string | null;
   mint: string | null;
 }
 
-export interface UsdcTokenAccount {
+export interface WsolTokenAccount {
   address: string;
   owner: string;
   mint: string;
@@ -157,10 +175,13 @@ export interface UsdcTokenAccount {
   isFrozen: boolean;
 }
 
-export interface UsdcLookupResponse {
+export interface WsolLookupResponse {
   owner: string;
   mint: string;
-  accounts: UsdcTokenAccount[];
+  ata: string;
+  nativeSolLamports: string;
+  nativeSolDisplay: string;
+  accounts: WsolTokenAccount[];
 }
 
 export interface AdminState {
@@ -171,11 +192,13 @@ export interface AdminState {
   paymentRecipientConfigured?: boolean;
   testOrdersEnabled?: boolean;
   testWebhooksEnabled?: boolean;
+  rate: RateInfo;
   limits: {
-    maxUsdcPerTx: string;
-    maxUsdcPerUser: string;
-    minUsdcPayout: string;
-    maxAlienForOneUsdc: string;
+    maxUsdPerTx: string;
+    maxUsdPerUser: string;
+    minUsdPayout: string;
+    maxSolPerTx: string | null;
+    maxAlienPerTx: string;
     orderTtlSeconds: number;
   };
   treasury: AdminTreasurySummary;
@@ -192,11 +215,18 @@ export interface PreparedTransaction {
   lastValidBlockHeight: number;
 }
 
+export interface PreparedWrap extends PreparedTransaction {
+  owner: string;
+  tokenAccount: string;
+  lamports: string;
+  solDisplay: string;
+}
+
 export interface PreparedApprove extends PreparedTransaction {
   owner: string;
   tokenAccount: string;
   delegate: string;
-  allowanceUnits: string;
+  allowanceLamports: string;
   allowanceDisplay: string;
 }
 
@@ -238,8 +268,10 @@ export function fetchMe(
 export function createOrderRequest(
   token: string,
   body: {
-    usdcUnits?: string;
+    usdUnits?: string;
+    solLamports?: string;
     alienUnits?: string;
+    quotedSolUsdMicros?: string;
     payoutAddress: string;
     test?: boolean;
   },
@@ -279,11 +311,11 @@ export function fetchAdminState(
   return apiRequest<AdminState>("/api/admin/state", { token, signal });
 }
 
-export function lookupUsdcAccounts(
+export function lookupWsolAccounts(
   token: string,
   address: string,
-): Promise<UsdcLookupResponse> {
-  return apiRequest<UsdcLookupResponse>("/api/admin/lookup-usdc", {
+): Promise<WsolLookupResponse> {
+  return apiRequest<WsolLookupResponse>("/api/admin/lookup-wsol", {
     method: "POST",
     token,
     body: { address },
@@ -302,14 +334,26 @@ export function saveTreasury(
   });
 }
 
+export function prepareWrap(
+  token: string,
+  lamports: string,
+  owner?: string,
+): Promise<PreparedWrap> {
+  return apiRequest<PreparedWrap>("/api/admin/prepare-wrap", {
+    method: "POST",
+    token,
+    body: { lamports, ...(owner ? { owner } : {}) },
+  });
+}
+
 export function prepareApprove(
   token: string,
-  allowanceUnits: string,
+  allowanceLamports: string,
 ): Promise<PreparedApprove> {
   return apiRequest<PreparedApprove>("/api/admin/prepare-approve", {
     method: "POST",
     token,
-    body: { allowanceUnits },
+    body: { allowanceLamports },
   });
 }
 

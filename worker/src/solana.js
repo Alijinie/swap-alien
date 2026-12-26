@@ -10,6 +10,8 @@ import {
   TOKEN_PROGRAM_ID,
   createApproveCheckedInstruction,
   createAssociatedTokenAccountIdempotentInstruction,
+  createCloseAccountInstruction,
+  createSyncNativeInstruction,
   createTransferCheckedInstruction,
   getAccount,
   getAssociatedTokenAddressSync,
@@ -17,13 +19,15 @@ import {
 import bs58 from 'bs58';
 import { Buffer } from 'buffer';
 import {
-  USDC_DECIMALS,
+  SOL_DECIMALS,
   getLimits,
   getSolanaRpcUrl,
-  getUsdcMint,
+  getWsolMint,
 } from './config.js';
 
 export const MAX_FUND_FEE_LAMPORTS = 500_000_000n; // 0.5 SOL safety cap
+export const MAX_WRAP_LAMPORTS = 100_000_000_000n; // 100 SOL safety cap
+export const MIN_DELEGATE_SOL_FOR_UNWRAP = 2_500_000n; // ~0.0025 SOL transient rent + tx fee
 const MIN_FUND_FEE_LAMPORTS = 1n;
 
 export class PayoutConfigError extends Error {
@@ -107,8 +111,14 @@ export function getConnection(env) {
   return new Connection(rpcUrl, 'confirmed');
 }
 
-export function getUsdcMintPubkey(env) {
-  return new PublicKey(getUsdcMint(env));
+export function getWsolMintPubkey(env) {
+  return new PublicKey(getWsolMint(env));
+}
+
+export function deriveWsolAta(ownerAddress, env = null) {
+  const ownerPk = new PublicKey(ownerAddress);
+  const mintPk = env ? getWsolMintPubkey(env) : new PublicKey(getWsolMint({}));
+  return getAssociatedTokenAddressSync(mintPk, ownerPk, true).toBase58();
 }
 
 export function serializeUnsignedTransaction(transaction) {
@@ -130,12 +140,12 @@ export async function fetchTokenAccountState(
   const mint = info.mint.toBase58();
   if (expectedOwner && owner !== expectedOwner) {
     throw new Error(
-      `USDC account ${tokenAccountAddress} is owned by ${owner}, not ${expectedOwner}.`,
+      `wSOL account ${tokenAccountAddress} is owned by ${owner}, not ${expectedOwner}.`,
     );
   }
   if (expectedMint && mint !== expectedMint) {
     throw new Error(
-      `Token account ${tokenAccountAddress} is not the expected USDC mint.`,
+      `Token account ${tokenAccountAddress} is not the expected wrapped SOL (wSOL) mint.`,
     );
   }
 
@@ -150,15 +160,14 @@ export async function fetchTokenAccountState(
   };
 }
 
-export async function lookupUsdcTokenAccounts(env, ownerAddress) {
+export async function lookupWsolTokenAccounts(env, ownerAddress) {
   const connection = getConnection(env);
   const ownerPk = new PublicKey(ownerAddress);
-  const mintPk = getUsdcMintPubkey(env);
-  const response = await connection.getParsedTokenAccountsByOwner(
-    ownerPk,
-    { mint: mintPk },
-    'confirmed',
-  );
+  const mintPk = getWsolMintPubkey(env);
+  const [response, nativeSolLamports] = await Promise.all([
+    connection.getParsedTokenAccountsByOwner(ownerPk, { mint: mintPk }, 'confirmed'),
+    connection.getBalance(ownerPk, 'confirmed'),
+  ]);
   const ata = getAssociatedTokenAddressSync(mintPk, ownerPk, true).toBase58();
 
   const accounts = [];
@@ -183,13 +192,63 @@ export async function lookupUsdcTokenAccounts(env, ownerAddress) {
   return {
     owner: ownerPk.toBase58(),
     mint: mintPk.toBase58(),
+    ata,
+    nativeSolLamports: String(nativeSolLamports),
     accounts,
+  };
+}
+
+export async function buildWrapSolTransaction(
+  env,
+  { owner, lamports, tokenAccount = null },
+) {
+  const amount = BigInt(lamports);
+  if (amount <= 0n || amount > MAX_WRAP_LAMPORTS) {
+    throw new Error('Wrap amount must be between 1 lamport and 100 SOL');
+  }
+
+  const connection = getConnection(env);
+  const ownerPk = new PublicKey(owner);
+  const mintPk = getWsolMintPubkey(env);
+  const ataPk = getAssociatedTokenAddressSync(mintPk, ownerPk, true);
+  if (tokenAccount && tokenAccount !== ataPk.toBase58()) {
+    throw new Error('Wrap helper targets the owner wallet’s canonical wSOL ATA.');
+  }
+
+  const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
+  const transaction = new Transaction({
+    feePayer: ownerPk,
+    blockhash,
+    lastValidBlockHeight,
+  });
+  transaction.add(
+    createAssociatedTokenAccountIdempotentInstruction(
+      ownerPk,
+      ataPk,
+      ownerPk,
+      mintPk,
+    ),
+    SystemProgram.transfer({
+      fromPubkey: ownerPk,
+      toPubkey: ataPk,
+      lamports: amount,
+    }),
+    createSyncNativeInstruction(ataPk, TOKEN_PROGRAM_ID),
+  );
+
+  return {
+    transactionBase64: serializeUnsignedTransaction(transaction),
+    blockhash,
+    lastValidBlockHeight,
+    owner: ownerPk.toBase58(),
+    tokenAccount: ataPk.toBase58(),
+    lamports: amount.toString(),
   };
 }
 
 export async function buildApproveDelegateTransaction(
   env,
-  { owner, tokenAccount, allowanceUnits },
+  { owner, tokenAccount, allowanceLamports },
 ) {
   const delegatePubkey = getDelegatePubkey(env);
   if (!delegatePubkey) {
@@ -197,13 +256,13 @@ export async function buildApproveDelegateTransaction(
       'DELEGATE_PUBKEY or DELEGATE_SECRET_KEY must be configured before approving a delegate',
     );
   }
-  const allowance = BigInt(allowanceUnits);
+  const allowance = BigInt(allowanceLamports);
   if (allowance < 0n) {
     throw new Error('Allowance must not be negative');
   }
 
   const connection = getConnection(env);
-  const mintPk = getUsdcMintPubkey(env);
+  const mintPk = getWsolMintPubkey(env);
   await fetchTokenAccountState(env, tokenAccount, {
     expectedOwner: owner,
     expectedMint: mintPk.toBase58(),
@@ -226,7 +285,7 @@ export async function buildApproveDelegateTransaction(
       delegatePk,
       ownerPk,
       allowance,
-      USDC_DECIMALS,
+      SOL_DECIMALS,
     ),
   );
 
@@ -237,7 +296,7 @@ export async function buildApproveDelegateTransaction(
     owner: ownerPk.toBase58(),
     tokenAccount: sourcePk.toBase58(),
     delegate: delegatePk.toBase58(),
-    allowanceUnits: allowance.toString(),
+    allowanceLamports: allowance.toString(),
   };
 }
 
@@ -273,7 +332,7 @@ export async function buildFundDelegateFeeTransaction(
     SystemProgram.transfer({
       fromPubkey: fromPk,
       toPubkey: delegatePk,
-      lamports: Number(amount),
+      lamports: amount,
     }),
   );
 
@@ -287,19 +346,31 @@ export async function buildFundDelegateFeeTransaction(
   };
 }
 
+/**
+ * Builds a single atomic Solana transaction signed only by the delegate keypair:
+ * 1. Create the delegate's wSOL ATA idempotently (rent fronted transiently).
+ * 2. Transfer `amountLamports` wSOL from the treasury wSOL account via delegate allowance.
+ * 3. Close the delegate's wSOL ATA back to the delegate wallet, unwrapping wSOL into native SOL
+ *    and refunding the ATA rent in the same transaction.
+ * 4. Send exactly `amountLamports` native SOL from the delegate to `recipientOwner`.
+ */
 export async function buildSignedPayoutTransaction(
   env,
-  { sourceTokenAccount, recipientOwner, amountUnits },
+  { sourceTokenAccount, recipientOwner, amountLamports },
 ) {
   const delegateKeypair = getDelegateKeypair(env);
   const connection = getConnection(env);
-  const mintPk = getUsdcMintPubkey(env);
+  const mintPk = getWsolMintPubkey(env);
   const sourcePk = new PublicKey(sourceTokenAccount);
   const recipientPk = new PublicKey(recipientOwner);
-  const amount = BigInt(amountUnits);
+  const amount = BigInt(amountLamports);
   if (amount <= 0n) throw new Error('Payout amount must be positive');
 
-  const destinationPk = getAssociatedTokenAddressSync(mintPk, recipientPk, true);
+  const delegateWsolAta = getAssociatedTokenAddressSync(
+    mintPk,
+    delegateKeypair.publicKey,
+    true,
+  );
   const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
   const priorityFee = getLimits(env).priorityFeeMicroLamports;
 
@@ -318,18 +389,28 @@ export async function buildSignedPayoutTransaction(
   transaction.add(
     createAssociatedTokenAccountIdempotentInstruction(
       delegateKeypair.publicKey,
-      destinationPk,
-      recipientPk,
+      delegateWsolAta,
+      delegateKeypair.publicKey,
       mintPk,
     ),
     createTransferCheckedInstruction(
       sourcePk,
       mintPk,
-      destinationPk,
+      delegateWsolAta,
       delegateKeypair.publicKey,
       amount,
-      USDC_DECIMALS,
+      SOL_DECIMALS,
     ),
+    createCloseAccountInstruction(
+      delegateWsolAta,
+      delegateKeypair.publicKey,
+      delegateKeypair.publicKey,
+    ),
+    SystemProgram.transfer({
+      fromPubkey: delegateKeypair.publicKey,
+      toPubkey: recipientPk,
+      lamports: amount,
+    }),
   );
 
   transaction.sign(delegateKeypair);
@@ -343,8 +424,9 @@ export async function buildSignedPayoutTransaction(
     signature: bs58.encode(signature),
     lastValidBlockHeight,
     sourceTokenAccount: sourcePk.toBase58(),
-    destinationTokenAccount: destinationPk.toBase58(),
-    amountUnits: amount.toString(),
+    delegateWsolAta: delegateWsolAta.toBase58(),
+    recipientOwner: recipientPk.toBase58(),
+    amountLamports: amount.toString(),
   };
 }
 

@@ -20,17 +20,18 @@ import {
   ApiError,
   fetchAdminState,
   fetchTxStatus,
-  lookupUsdcAccounts,
+  lookupWsolAccounts,
   prepareApprove,
   prepareFundFee,
+  prepareWrap,
   retryOrder,
   saveTreasury,
   type AdminState,
   type Order,
-  type UsdcLookupResponse,
+  type WsolLookupResponse,
 } from "@/lib/api";
 import { formatSol, shortAddress } from "@/lib/format";
-import { formatUsdc, parseDecimalToUnits } from "@/lib/swap-math";
+import { formatSolUnits, formatUsd, parseDecimalToUnits } from "@/lib/swap-math";
 import { useWallet } from "@/features/wallet/wallet-provider";
 import { OrderList } from "@/features/swap/order-list";
 import {
@@ -57,6 +58,7 @@ interface TxFlow {
 
 const IDLE_FLOW: TxFlow = { stage: "idle", label: "" };
 const MAX_FUND_FEE_LAMPORTS = 500_000_000n;
+const MAX_WRAP_LAMPORTS = 100_000_000_000n;
 
 async function waitForSignature(
   token: string,
@@ -77,10 +79,10 @@ async function waitForSignature(
   return last;
 }
 
-function lamportsToSolLabel(lamports: string | null): string {
+function lamportsToSolLabel(lamports: string | null | undefined): string {
   if (!lamports) return "—";
   try {
-    return `${formatSol(BigInt(lamports), 4)} SOL`;
+    return `${formatSol(BigInt(lamports), 6)} SOL`;
   } catch {
     return `${lamports} lamports`;
   }
@@ -178,13 +180,15 @@ export function AdminPanel({
 
   const [ownerInput, setOwnerInput] = useState("");
   const [tokenAccountInput, setTokenAccountInput] = useState("");
-  const [lookupResult, setLookupResult] = useState<UsdcLookupResponse | null>(
+  const [lookupResult, setLookupResult] = useState<WsolLookupResponse | null>(
     null,
   );
   const [lookupLoading, setLookupLoading] = useState(false);
   const [saveTreasuryLoading, setSaveTreasuryLoading] = useState(false);
 
-  const [allowanceInput, setAllowanceInput] = useState("20");
+  const [wrapSolInput, setWrapSolInput] = useState("0.1");
+  const [wrapFlow, setWrapFlow] = useState<TxFlow>(IDLE_FLOW);
+  const [allowanceInput, setAllowanceInput] = useState("0.1");
   const [approveFlow, setApproveFlow] = useState<TxFlow>(IDLE_FLOW);
   const [fundSolInput, setFundSolInput] = useState("0.05");
   const [fundFlow, setFundFlow] = useState<TxFlow>(IDLE_FLOW);
@@ -246,19 +250,22 @@ export function AdminPanel({
     }
     setLookupLoading(true);
     try {
-      const result = await lookupUsdcAccounts(authToken, owner);
+      const result = await lookupWsolAccounts(authToken, owner);
       setLookupResult(result);
+      setOwnerInput(result.owner);
       if (result.accounts.length === 0) {
-        toast.error("No USDC token accounts found for that wallet.");
+        setTokenAccountInput(result.ata);
+        toast(
+          "No wSOL account found yet — wrap SOL below to initialize the ATA.",
+        );
       } else if (result.accounts.length === 1) {
-        setOwnerInput(result.owner);
         setTokenAccountInput(result.accounts[0].address);
       }
     } catch (error) {
       toast.error(
         error instanceof ApiError
           ? error.message
-          : "Couldn't look up USDC accounts.",
+          : "Couldn't look up wSOL accounts.",
       );
     } finally {
       setLookupLoading(false);
@@ -269,13 +276,13 @@ export function AdminPanel({
     const owner = ownerInput.trim();
     const tokenAccount = tokenAccountInput.trim();
     if (!owner || !tokenAccount) {
-      toast.error("Enter both the owner wallet and the USDC token account.");
+      toast.error("Enter both the owner wallet and the wSOL token account.");
       return;
     }
     setSaveTreasuryLoading(true);
     try {
       await saveTreasury(authToken, owner, tokenAccount);
-      toast.success("Treasury USDC account saved.");
+      toast.success("Treasury wSOL account saved.");
       await loadState();
     } catch (error) {
       toast.error(
@@ -337,10 +344,51 @@ export function AdminPanel({
     }
   };
 
-  const handleApprove = async (allowanceUnits: string, label: string) => {
+  const handleWrapSol = async () => {
+    if (!adminState) return;
+    const lamports = parseDecimalToUnits(wrapSolInput.trim(), 9);
+    if (lamports === null || lamports <= 0n) {
+      toast.error("Enter a positive SOL amount to wrap.");
+      return;
+    }
+    if (lamports > MAX_WRAP_LAMPORTS) {
+      toast.error("Wrap amount is capped at 100 SOL.");
+      return;
+    }
+    if (!isConnected || !address) {
+      toast.error("Connect the treasury owner wallet first.");
+      await connect();
+      return;
+    }
+    if (adminState.treasury.owner && address !== adminState.treasury.owner) {
+      toast.error("Connected wallet must be the treasury owner wallet.");
+      return;
+    }
+
+    const label = `Wrap ${wrapSolInput.trim()} SOL to wSOL`;
+    setWrapFlow({ stage: "preparing", label });
+    try {
+      const prepared = await prepareWrap(authToken, lamports.toString(), address);
+      const confirmed = await signPrepared(
+        prepared.transactionBase64,
+        label,
+        setWrapFlow,
+      );
+      if (confirmed) await loadState();
+    } catch (error) {
+      const message =
+        error instanceof ApiError
+          ? error.message
+          : "Couldn't prepare the wrap transaction.";
+      setWrapFlow({ stage: "failed", label, error: message });
+      toast.error(message);
+    }
+  };
+
+  const handleApprove = async (allowanceLamports: string, label: string) => {
     if (!adminState) return;
     if (!adminState.treasury.owner || !adminState.treasury.tokenAccount) {
-      toast.error("Save the treasury USDC account first.");
+      toast.error("Configure the treasury wSOL account first.");
       return;
     }
     if (!isConnected || !address) {
@@ -355,7 +403,7 @@ export function AdminPanel({
 
     setApproveFlow({ stage: "preparing", label });
     try {
-      const prepared = await prepareApprove(authToken, allowanceUnits);
+      const prepared = await prepareApprove(authToken, allowanceLamports);
       const confirmed = await signPrepared(
         prepared.transactionBase64,
         label,
@@ -373,12 +421,15 @@ export function AdminPanel({
   };
 
   const handleApproveSubmit = async () => {
-    const units = parseDecimalToUnits(allowanceInput.trim(), 6);
-    if (units === null || units <= 0n) {
-      toast.error("Enter a positive USDC allowance with up to 6 decimals.");
+    const lamports = parseDecimalToUnits(allowanceInput.trim(), 9);
+    if (lamports === null || lamports <= 0n) {
+      toast.error("Enter a positive SOL allowance with up to 9 decimals.");
       return;
     }
-    await handleApprove(units.toString(), `Approve ${allowanceInput.trim()} USDC delegate`);
+    await handleApprove(
+      lamports.toString(),
+      `Approve ${allowanceInput.trim()} SOL delegate`,
+    );
   };
 
   const handleRevoke = async () => {
@@ -456,6 +507,7 @@ export function AdminPanel({
   const treasuryReady = Boolean(
     adminState?.treasury.owner && adminState?.treasury.tokenAccount,
   );
+  const wsolAccountExists = Boolean(adminState?.treasury.accountExists);
   const walletIsOwner =
     Boolean(address) &&
     Boolean(adminState?.treasury.owner) &&
@@ -484,8 +536,8 @@ export function AdminPanel({
           <p className="section-kicker">Admin</p>
           <h1 className="section-title">Swap operations</h1>
           <p className="section-lede">
-            Configure the USDC treasury, delegate allowance, and payout recovery
-            for Swap Alien.
+            Manage the wSOL treasury, SOL wrapping, delegate allowance, and
+            native SOL payout recovery for Swap Alien.
           </p>
         </div>
       </div>
@@ -558,6 +610,15 @@ export function AdminPanel({
                       : "Missing ALIEN_MINIAPP_ADDRESS"
                   }
                 />
+                <CheckRow
+                  ok={Boolean(adminState.rate.solUsdMicros)}
+                  label="Live SOL/USD price"
+                  detail={
+                    adminState.rate.solUsdDisplay
+                      ? `$${adminState.rate.solUsdDisplay} (${adminState.rate.priceSource ?? "live"})`
+                      : "Unavailable"
+                  }
+                />
               </ul>
 
               <dl className="admin-kv">
@@ -570,13 +631,17 @@ export function AdminPanel({
                 <div>
                   <dt>Limits</dt>
                   <dd>
-                    {adminState.limits.minUsdcPayout}–{adminState.limits.maxUsdcPerTx}{" "}
-                    USDC / swap · {adminState.limits.maxUsdcPerUser} USDC lifetime
+                    ${adminState.limits.minUsdPayout}–$
+                    {adminState.limits.maxUsdPerTx} / swap · $
+                    {adminState.limits.maxUsdPerUser} lifetime
+                    {adminState.limits.maxSolPerTx
+                      ? ` (≈${adminState.limits.maxSolPerTx} SOL)`
+                      : ""}
                   </dd>
                 </div>
                 <div>
-                  <dt>Max ALIEN for {adminState.limits.maxUsdcPerTx} USDC</dt>
-                  <dd>{adminState.limits.maxAlienForOneUsdc} ALIEN</dd>
+                  <dt>Max ALIEN for ${adminState.limits.maxUsdPerTx}</dt>
+                  <dd>{adminState.limits.maxAlienPerTx} ALIEN</dd>
                 </div>
                 <div>
                   <dt>Order TTL</dt>
@@ -589,7 +654,10 @@ export function AdminPanel({
                   <span className="admin-muted">No orders yet.</span>
                 ) : (
                   Object.entries(adminState.counts).map(([status, count]) => (
-                    <Badge key={status} tone={statusPresentation(status as Order["status"]).tone}>
+                    <Badge
+                      key={status}
+                      tone={statusPresentation(status as Order["status"]).tone}
+                    >
                       {statusPresentation(status as Order["status"]).label}:{" "}
                       {count}
                     </Badge>
@@ -600,21 +668,28 @@ export function AdminPanel({
 
             <section className="admin-card" aria-labelledby="admin-treasury">
               <h2 id="admin-treasury" className="admin-card-title">
-                Treasury USDC account
+                Treasury wSOL account
               </h2>
               <p className="admin-card-text">
-                The USDC token account holding payout liquidity. Use the ATA of
-                the Alien Solana wallet you want to own the funds.
+                Native SOL cannot use SPL delegates directly. Hold wrapped SOL
+                (wSOL) in the treasury wallet&apos;s ATA; the worker unwraps it
+                atomically to send native SOL on each payout.
               </p>
 
               {treasuryReady ? (
                 <div className="admin-treasury-summary">
                   <div className="admin-treasury-row">
-                    <span>USDC balance</span>
+                    <span>Treasury native SOL</span>
                     <strong>
-                      {adminState.treasury.usdcBalance !== null
-                        ? `${adminState.treasury.usdcBalance} USDC`
-                        : "—"}
+                      {lamportsToSolLabel(adminState.treasury.nativeSolLamports)}
+                    </strong>
+                  </div>
+                  <div className="admin-treasury-row">
+                    <span>Treasury wSOL balance</span>
+                    <strong>
+                      {wsolAccountExists && adminState.treasury.wsolBalance !== null
+                        ? `${adminState.treasury.wsolBalance} wSOL`
+                        : "Not initialized yet"}
                     </strong>
                   </div>
                   <div className="admin-treasury-row">
@@ -629,13 +704,26 @@ export function AdminPanel({
                     <span>Delegated allowance</span>
                     <strong>
                       {adminState.treasury.delegatedAmount !== null
-                        ? `${adminState.treasury.delegatedAmount} USDC`
+                        ? `${adminState.treasury.delegatedAmount} SOL`
                         : "—"}
                     </strong>
                   </div>
                   <div className="admin-address-line">
-                    <span className="mono">
-                      {shortAddress(adminState.treasury.tokenAccount ?? "", 8, 8)}
+                    <span className="mono" title={adminState.treasury.owner ?? ""}>
+                      Owner: {shortAddress(adminState.treasury.owner ?? "", 6, 6)}
+                    </span>
+                    <CopyButton
+                      text={adminState.treasury.owner ?? ""}
+                      compact
+                    />
+                  </div>
+                  <div className="admin-address-line">
+                    <span
+                      className="mono"
+                      title={adminState.treasury.tokenAccount ?? ""}
+                    >
+                      wSOL ATA:{" "}
+                      {shortAddress(adminState.treasury.tokenAccount ?? "", 6, 6)}
                     </span>
                     <CopyButton
                       text={adminState.treasury.tokenAccount ?? ""}
@@ -644,8 +732,41 @@ export function AdminPanel({
                   </div>
                 </div>
               ) : (
-                <p className="admin-muted">No treasury account saved yet.</p>
+                <p className="admin-muted">No treasury account configured yet.</p>
               )}
+
+              <div className="admin-form-grid">
+                <label className="admin-field">
+                  <span>Wrap SOL into treasury wSOL (SOL)</span>
+                  <input
+                    className="admin-input"
+                    inputMode="decimal"
+                    value={wrapSolInput}
+                    onChange={(event) => setWrapSolInput(event.target.value)}
+                    placeholder="0.1"
+                    autoComplete="off"
+                  />
+                </label>
+                <div className="admin-button-row">
+                  <Button
+                    variant="secondary"
+                    onClick={() => void handleWrapSol()}
+                    loading={
+                      wrapFlow.stage === "preparing" ||
+                      wrapFlow.stage === "awaiting_signature" ||
+                      wrapFlow.stage === "confirming"
+                    }
+                    disabled={
+                      !adminState.rpcConfigured ||
+                      !isConnected ||
+                      !walletIsOwner
+                    }
+                  >
+                    Wrap SOL to wSOL
+                  </Button>
+                </div>
+                <TxFlowStatus flow={wrapFlow} />
+              </div>
 
               <div className="admin-form-grid">
                 <label className="admin-field">
@@ -654,7 +775,7 @@ export function AdminPanel({
                     className="admin-input"
                     value={ownerInput}
                     onChange={(event) => setOwnerInput(event.target.value)}
-                    placeholder="Treasury owner wallet address"
+                    placeholder="FtL6v99sDn627cB7GUzg5Xke7SdawmSw8ELErxKYXWBb"
                     spellCheck={false}
                     autoComplete="off"
                   />
@@ -681,19 +802,19 @@ export function AdminPanel({
                     onClick={() => void handleLookup()}
                     loading={lookupLoading}
                   >
-                    Look up USDC accounts
+                    Look up wSOL accounts
                   </Button>
                 </div>
 
                 <label className="admin-field">
-                  <span>USDC token account</span>
+                  <span>wSOL token account</span>
                   <input
                     className="admin-input"
                     value={tokenAccountInput}
                     onChange={(event) =>
                       setTokenAccountInput(event.target.value)
                     }
-                    placeholder="USDC token account address"
+                    placeholder="wSOL token account address"
                     spellCheck={false}
                     autoComplete="off"
                   />
@@ -702,9 +823,13 @@ export function AdminPanel({
 
               {lookupResult && (
                 <div className="admin-lookup">
+                  <p className="admin-muted">
+                    Native SOL balance: {lookupResult.nativeSolDisplay} SOL
+                  </p>
                   {lookupResult.accounts.length === 0 ? (
                     <p className="admin-muted">
-                      No USDC token accounts found for this wallet.
+                      No wSOL token accounts found yet. Wrap SOL above to create
+                      the canonical ATA ({shortAddress(lookupResult.ata, 6, 6)}).
                     </p>
                   ) : (
                     <ul className="admin-account-list">
@@ -712,7 +837,7 @@ export function AdminPanel({
                         <li key={account.address} className="admin-account-row">
                           <div className="admin-account-main">
                             <strong>
-                              {account.amountDisplay} USDC{" "}
+                              {account.amountDisplay} wSOL{" "}
                               {account.isAta && (
                                 <Badge tone="accent">ATA</Badge>
                               )}
@@ -722,7 +847,7 @@ export function AdminPanel({
                             </span>
                             <span>
                               {account.delegate
-                                ? `Delegate ${shortAddress(account.delegate, 4, 4)} · ${account.delegatedAmountDisplay} USDC approved`
+                                ? `Delegate ${shortAddress(account.delegate, 4, 4)} · ${account.delegatedAmountDisplay} SOL approved`
                                 : "No delegate approved"}
                             </span>
                           </div>
@@ -763,9 +888,9 @@ export function AdminPanel({
                 Delegate allowance
               </h2>
               <p className="admin-card-text">
-                Approve the backend delegate to spend USDC from the treasury
-                account. Funds stay in your account until each payout. The
-                delegate pays Solana fees, so keep it funded with SOL.
+                Approve the backend delegate to unwrap wSOL from the treasury
+                account and send native SOL. Funds stay in your treasury until
+                each payout.
               </p>
 
               {adminState.delegatePubkey && (
@@ -788,13 +913,13 @@ export function AdminPanel({
 
               <div className="admin-form-grid">
                 <label className="admin-field">
-                  <span>Allowance (USDC)</span>
+                  <span>Allowance (SOL)</span>
                   <input
                     className="admin-input"
                     inputMode="decimal"
                     value={allowanceInput}
                     onChange={(event) => setAllowanceInput(event.target.value)}
-                    placeholder="20"
+                    placeholder="0.1"
                     autoComplete="off"
                   />
                 </label>
@@ -830,6 +955,7 @@ export function AdminPanel({
                   }
                   disabled={
                     !treasuryReady ||
+                    !wsolAccountExists ||
                     !adminState.rpcConfigured ||
                     !isConnected ||
                     !walletIsOwner
@@ -843,6 +969,7 @@ export function AdminPanel({
                   onClick={() => void handleRevoke()}
                   disabled={
                     !treasuryReady ||
+                    !wsolAccountExists ||
                     !adminState.rpcConfigured ||
                     !isConnected ||
                     !walletIsOwner ||
@@ -851,9 +978,16 @@ export function AdminPanel({
                     approveFlow.stage === "confirming"
                   }
                 >
-                  Revoke (0 USDC)
+                  Revoke (0 SOL)
                 </Button>
               </div>
+
+              {!wsolAccountExists && treasuryReady && (
+                <p className="admin-hint">
+                  Wrap SOL into the treasury wSOL account first so the delegate
+                  can be approved.
+                </p>
+              )}
 
               <TxFlowStatus flow={approveFlow} />
             </section>
@@ -863,9 +997,9 @@ export function AdminPanel({
                 Delegate SOL for fees
               </h2>
               <p className="admin-card-text">
-                The delegate pays Solana network fees and rent when creating a
-                recipient&apos;s USDC token account (~0.00204 SOL per new
-                account). About 0.05 SOL covers dozens of payouts.
+                The delegate pays Solana network fees and transiently fronts
+                ~0.00204 SOL rent to unwrap wSOL (refunded inside the same
+                transaction). About 0.05 SOL covers thousands of payouts.
               </p>
 
               <dl className="admin-kv">
@@ -931,8 +1065,8 @@ export function AdminPanel({
               </h2>
               <p className="admin-card-text">
                 Failed payouts and late payments. Retrying a failed payout
-                re-sends USDC without charging the user again. Approving a late
-                payment counts it against their lifetime limit if quota is
+                re-sends native SOL without charging the user again. Approving a
+                late payment counts it against their lifetime limit if quota is
                 available.
               </p>
               {adminState.recentFailures.length === 0 ? (
@@ -945,7 +1079,10 @@ export function AdminPanel({
                       <li key={order.invoice} className="admin-failure-row">
                         <div className="admin-account-main">
                           <strong>
-                            {formatUsdc(order.usdcUnits)} USDC for{" "}
+                            {order.solLamports && BigInt(order.solLamports) > 0n
+                              ? `${formatSolUnits(order.solLamports)} SOL`
+                              : `$${formatUsd(order.usdUnits)}`}{" "}
+                            (≈${formatUsd(order.usdUnits)}) for{" "}
                             {shortAddress(order.payoutAddress, 4, 4)}{" "}
                             <Badge tone={status.tone}>{status.label}</Badge>
                           </strong>

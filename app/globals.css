@@ -3497,6 +3497,11 @@ a {
   color: #ffffff;
 }
 
+.swap-token-dot-sol {
+  background: linear-gradient(135deg, #9945ff 0%, #14f195 100%);
+  color: #07100c;
+}
+
 .swap-token-dot-alien {
   background: var(--accent);
   color: var(--accent-contrast);

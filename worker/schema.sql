@@ -1,5 +1,8 @@
 -- swap-alien D1 (SQLite) schema
--- USDC amounts are stored as integer base-unit strings (1 USDC = 1,000,000 units).
+-- USD-equivalent amounts are stored in usdc_units as micro-USD integer strings ($1.00 = 1,000,000 units)
+-- for compatibility with existing quotas and historical rows.
+-- SOL amounts are stored in sol_lamports as integer base-unit strings (1 SOL = 1,000,000,000 lamports).
+-- SOL/USD spot snapshots are stored in sol_usd_micros ($1.00/SOL = 1,000,000 units).
 -- ALIEN amounts are stored as integer base-unit strings (1 ALIEN = 1,000,000,000 units).
 
 CREATE TABLE IF NOT EXISTS quotas (
@@ -15,6 +18,8 @@ CREATE TABLE IF NOT EXISTS orders (
   payout_address TEXT NOT NULL,
   alien_units TEXT NOT NULL,
   usdc_units TEXT NOT NULL,
+  sol_lamports TEXT NOT NULL DEFAULT '0',
+  sol_usd_micros TEXT NOT NULL DEFAULT '0',
   -- pending | paid | payout_submitted | completed | cancelled | expired
   -- | payment_failed | payout_failed | late_payment
   status TEXT NOT NULL DEFAULT 'pending',

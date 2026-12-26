@@ -1,6 +1,7 @@
-import {
-  formatUsdcUnits,
-} from './pricing.js';
+import { NATIVE_MINT, getAssociatedTokenAddressSync } from '@solana/spl-token';
+import { PublicKey } from '@solana/web3.js';
+import { getDefaultTreasuryOwner, getWsolMint } from './config.js';
+import { formatUsdUnits } from './pricing.js';
 
 export async function getOrderRow(db, invoice) {
   return await db
@@ -15,7 +16,10 @@ export function serializeOrder(row) {
     invoice: row.invoice,
     status: row.status,
     alienUnits: row.alien_units,
-    usdcUnits: row.usdc_units,
+    // Micro-USD equivalent stored in usdc_units column for DB compatibility.
+    usdUnits: row.usdc_units,
+    solLamports: row.sol_lamports ?? '0',
+    solUsdMicros: row.sol_usd_micros ?? '0',
     payoutAddress: row.payout_address,
     paymentTx: row.payment_tx ?? null,
     payoutTx: row.payout_tx ?? null,
@@ -37,18 +41,18 @@ export function serializeAdminOrder(row) {
   };
 }
 
-export async function releaseReservation(env, subject, usdcUnits, now) {
+export async function releaseReservation(env, subject, usdUnits, now) {
   await env.DB.prepare(
     `UPDATE quotas
      SET reserved_units = MAX(0, reserved_units - CAST(?1 AS INTEGER)),
          updated_at = ?2
      WHERE subject = ?3`,
   )
-    .bind(String(usdcUnits), now, subject)
+    .bind(String(usdUnits), now, subject)
     .run();
 }
 
-export async function convertReservationToUsed(env, subject, usdcUnits, now) {
+export async function convertReservationToUsed(env, subject, usdUnits, now) {
   await env.DB.prepare(
     `UPDATE quotas
      SET reserved_units = MAX(0, reserved_units - CAST(?1 AS INTEGER)),
@@ -56,7 +60,7 @@ export async function convertReservationToUsed(env, subject, usdcUnits, now) {
          updated_at = ?2
      WHERE subject = ?3`,
   )
-    .bind(String(usdcUnits), now, subject)
+    .bind(String(usdUnits), now, subject)
     .run();
 }
 
@@ -127,7 +131,7 @@ export async function getQuotaSummary(env, subject, limitUnits) {
   };
 }
 
-export async function reserveQuota(env, subject, usdcUnits, capUnits, now) {
+export async function reserveQuota(env, subject, usdUnits, capUnits, now) {
   await env.DB.prepare(
     `INSERT OR IGNORE INTO quotas (subject, used_units, reserved_units, updated_at)
      VALUES (?1, 0, 0, ?2)`,
@@ -141,19 +145,19 @@ export async function reserveQuota(env, subject, usdcUnits, capUnits, now) {
      WHERE subject = ?3
        AND used_units + reserved_units + CAST(?1 AS INTEGER) <= CAST(?4 AS INTEGER)`,
   )
-    .bind(String(usdcUnits), now, subject, String(capUnits))
+    .bind(String(usdUnits), now, subject, String(capUnits))
     .run();
   return (result.meta?.changes ?? 0) > 0;
 }
 
-export async function addUsedQuota(env, subject, usdcUnits, capUnits, now) {
+export async function addUsedQuota(env, subject, usdUnits, capUnits, now) {
   const result = await env.DB.prepare(
     `UPDATE quotas
      SET used_units = used_units + CAST(?1 AS INTEGER), updated_at = ?2
      WHERE subject = ?3
        AND used_units + reserved_units + CAST(?1 AS INTEGER) <= CAST(?4 AS INTEGER)`,
   )
-    .bind(String(usdcUnits), now, subject, String(capUnits))
+    .bind(String(usdUnits), now, subject, String(capUnits))
     .run();
   return (result.meta?.changes ?? 0) > 0;
 }
@@ -179,7 +183,7 @@ export async function createOrder(
     if (Number(pendingRow?.count ?? 0) >= limits.maxPendingOrders) {
       return {
         status: 429,
-        error: `You already have ${limits.maxPendingOrders} pending sales. Finish or cancel one before starting another.`,
+        error: `You already have ${limits.maxPendingOrders} pending swaps. Finish or cancel one before starting another.`,
         code: 'too_many_pending',
       };
     }
@@ -190,7 +194,7 @@ export async function createOrder(
     reserved = await reserveQuota(
       env,
       subject,
-      quote.usdcUnits,
+      quote.usdUnits,
       limits.maxUserUnits,
       now,
     );
@@ -198,7 +202,7 @@ export async function createOrder(
       const quota = await getQuotaSummary(env, subject, limits.maxUserUnits);
       return {
         status: 409,
-        error: `This sale exceeds your lifetime ${formatUsdcUnits(limits.maxUserUnits)} USDC limit. You have ${formatUsdcUnits(quota.remainingUnits)} USDC remaining.`,
+        error: `This swap exceeds your lifetime $${formatUsdUnits(limits.maxUserUnits)} limit. You have $${formatUsdUnits(quota.remainingUnits)} remaining.`,
         code: 'user_cap',
         quota,
       };
@@ -211,15 +215,17 @@ export async function createOrder(
     await db
       .prepare(
         `INSERT INTO orders
-           (invoice, subject, payout_address, alien_units, usdc_units, status, is_test, created_at, expires_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?7, ?8, ?7)`,
+           (invoice, subject, payout_address, alien_units, usdc_units, sol_lamports, sol_usd_micros, status, is_test, created_at, expires_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?9, ?10, ?9)`,
       )
       .bind(
         invoice,
         subject,
         payoutAddress,
         quote.alienUnits.toString(),
-        quote.usdcUnits.toString(),
+        quote.usdUnits.toString(),
+        quote.solLamports.toString(),
+        quote.solUsdMicros.toString(),
         isTest ? 1 : 0,
         now,
         expiresAt,
@@ -227,7 +233,7 @@ export async function createOrder(
       .run();
   } catch (error) {
     if (reserved) {
-      await releaseReservation(env, subject, quote.usdcUnits, now);
+      await releaseReservation(env, subject, quote.usdUnits, now);
     }
     throw error;
   }
@@ -396,10 +402,31 @@ export async function setSetting(db, key, value, now) {
     .run();
 }
 
-export async function getTreasurySettings(db) {
-  const [owner, tokenAccount] = await Promise.all([
+export async function getTreasurySettings(db, env = null) {
+  const [storedOwner, storedTokenAccount] = await Promise.all([
     getSetting(db, 'treasury_owner'),
-    getSetting(db, 'treasury_token_account'),
+    getSetting(db, 'treasury_wsol_account'),
   ]);
-  return { owner, tokenAccount };
+  const owner = storedOwner || (env ? getDefaultTreasuryOwner(env) : null);
+  let tokenAccount = storedTokenAccount;
+
+  if (!tokenAccount && owner) {
+    try {
+      const mintPk = env ? new PublicKey(getWsolMint(env)) : NATIVE_MINT;
+      tokenAccount = getAssociatedTokenAddressSync(
+        mintPk,
+        new PublicKey(owner),
+        true,
+      ).toBase58();
+    } catch {
+      tokenAccount = null;
+    }
+  }
+
+  return {
+    owner,
+    tokenAccount,
+    isDefaultOwner: !storedOwner && Boolean(owner),
+    isDefaultTokenAccount: !storedTokenAccount && Boolean(tokenAccount),
+  };
 }

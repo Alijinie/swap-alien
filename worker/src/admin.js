@@ -4,26 +4,32 @@ import {
   areTestWebhooksEnabled,
   getLimits,
   getSolanaRpcUrl,
-  getUsdcMint,
+  getWsolMint,
   isTestOrdersEnabled,
 } from './config.js';
 import { retryOrderByAdmin, sanitizeErrorMessage } from './payout.js';
+import { getSolUsdPrice } from './price-feed.js';
 import {
-  alienUnitsForUsdcUnits,
+  alienUnitsForUsdUnits,
   formatAlienUnits,
-  formatUsdcUnits,
+  formatSolLamports,
+  formatUsdUnits,
+  publicRate,
+  solLamportsForUsdUnits,
 } from './pricing.js';
 import {
   MAX_FUND_FEE_LAMPORTS,
+  MAX_WRAP_LAMPORTS,
   PayoutConfigError,
   buildApproveDelegateTransaction,
   buildFundDelegateFeeTransaction,
+  buildWrapSolTransaction,
   fetchTokenAccountState,
   getConnection,
   getDelegatePubkey,
   getSignatureStatus,
   getSolBalance,
-  lookupUsdcTokenAccounts,
+  lookupWsolTokenAccounts,
 } from './solana.js';
 import {
   countOrdersByStatus,
@@ -33,7 +39,7 @@ import {
   setSetting,
 } from './store.js';
 
-const MAX_APPROVE_UNITS = 1_000_000_000_000n; // 1,000,000 USDC safety cap
+const MAX_APPROVE_LAMPORTS = 1_000_000_000_000n; // 1,000 SOL safety cap
 
 function parsePublicKey(value, label = 'address') {
   const raw = String(value ?? '').trim();
@@ -57,39 +63,66 @@ function parseUnits(value, label, { allowZero = false } = {}) {
   return parsed;
 }
 
-export async function getAdminState(env, _now = Date.now()) {
+export async function getAdminState(env, now = Date.now()) {
   const limits = getLimits(env);
   const delegatePubkey = getDelegatePubkey(env);
   const rpcConfigured = Boolean(getSolanaRpcUrl(env));
-  const settings = await getTreasurySettings(env.DB);
+  const settings = await getTreasurySettings(env.DB, env);
 
   const treasury = {
     owner: settings.owner,
     tokenAccount: settings.tokenAccount,
-    usdcBalance: null,
+    isDefaultOwner: Boolean(settings.isDefaultOwner),
+    isDefaultTokenAccount: Boolean(settings.isDefaultTokenAccount),
+    accountExists: false,
+    wsolBalance: null,
+    nativeSolLamports: null,
     delegate: null,
     delegatedAmount: null,
     accountOwner: null,
-    mint: null,
+    mint: getWsolMint(env),
   };
   let delegateSolLamports = null;
   const errors = [];
 
+  let priceQuote = null;
+  try {
+    priceQuote = await getSolUsdPrice(env, { now });
+  } catch (error) {
+    errors.push(sanitizeErrorMessage(error));
+  }
+
   if (rpcConfigured) {
     const connection = getConnection(env);
+    if (settings.owner) {
+      try {
+        const nativeBalance = await getSolBalance(connection, settings.owner);
+        treasury.nativeSolLamports = String(nativeBalance);
+      } catch (error) {
+        errors.push(sanitizeErrorMessage(error));
+      }
+    }
     if (settings.owner && settings.tokenAccount) {
       try {
         const state = await fetchTokenAccountState(env, settings.tokenAccount, {
           expectedOwner: settings.owner,
-          expectedMint: getUsdcMint(env),
+          expectedMint: getWsolMint(env),
         });
-        treasury.usdcBalance = formatUsdcUnits(state.amount);
+        treasury.accountExists = true;
+        treasury.wsolBalance = formatSolLamports(state.amount);
         treasury.delegate = state.delegate;
-        treasury.delegatedAmount = formatUsdcUnits(state.delegatedAmount);
+        treasury.delegatedAmount = formatSolLamports(state.delegatedAmount);
         treasury.accountOwner = state.owner;
         treasury.mint = state.mint;
       } catch (error) {
-        errors.push(sanitizeErrorMessage(error));
+        const message = sanitizeErrorMessage(error);
+        if (/TokenAccountNotFound|could not find account/i.test(message)) {
+          treasury.accountExists = false;
+          treasury.wsolBalance = '0';
+          treasury.delegatedAmount = '0';
+        } else {
+          errors.push(message);
+        }
       }
     }
     if (delegatePubkey) {
@@ -120,16 +153,23 @@ export async function getAdminState(env, _now = Date.now()) {
       delegateSecretConfigured: Boolean(env.DELEGATE_SECRET_KEY),
       rpcConfigured,
       webhookKeyConfigured: Boolean(String(env.WEBHOOK_PUBLIC_KEY ?? '').trim()),
-      paymentRecipientConfigured: Boolean(String(env.ALIEN_MINIAPP_ADDRESS ?? '').trim() || String(env.ALIEN_PAYMENT_RECIPIENT ?? '').trim()),
+      paymentRecipientConfigured: Boolean(
+        String(env.ALIEN_MINIAPP_ADDRESS ?? '').trim() ||
+          String(env.ALIEN_PAYMENT_RECIPIENT ?? '').trim(),
+      ),
       testOrdersEnabled: isTestOrdersEnabled(env),
       testWebhooksEnabled: areTestWebhooksEnabled(env),
+      rate: publicRate(priceQuote),
       limits: {
-        maxUsdcPerTx: formatUsdcUnits(limits.maxTxUnits),
-        maxUsdcPerUser: formatUsdcUnits(limits.maxUserUnits),
-        minUsdcPayout: formatUsdcUnits(limits.minPayoutUnits),
-        maxAlienForOneUsdc: formatAlienUnits(
-          alienUnitsForUsdcUnits(limits.maxTxUnits),
-        ),
+        maxUsdPerTx: formatUsdUnits(limits.maxTxUnits),
+        maxUsdPerUser: formatUsdUnits(limits.maxUserUnits),
+        minUsdPayout: formatUsdUnits(limits.minPayoutUnits),
+        maxSolPerTx: priceQuote
+          ? formatSolLamports(
+              solLamportsForUsdUnits(limits.maxTxUnits, priceQuote.solUsdMicros),
+            )
+          : null,
+        maxAlienPerTx: formatAlienUnits(alienUnitsForUsdUnits(limits.maxTxUnits)),
         orderTtlSeconds: limits.orderTtlSeconds,
       },
       treasury,
@@ -142,19 +182,22 @@ export async function getAdminState(env, _now = Date.now()) {
   };
 }
 
-export async function lookupUsdcAddress(env, body) {
+export async function lookupWsolAddress(env, body) {
   try {
     const owner = parsePublicKey(body?.address, 'owner address');
-    const result = await lookupUsdcTokenAccounts(env, owner);
+    const result = await lookupWsolTokenAccounts(env, owner);
     return {
       status: 200,
       body: {
         owner: result.owner,
         mint: result.mint,
+        ata: result.ata,
+        nativeSolLamports: result.nativeSolLamports,
+        nativeSolDisplay: formatSolLamports(result.nativeSolLamports),
         accounts: result.accounts.map((account) => ({
           ...account,
-          amountDisplay: formatUsdcUnits(account.amount),
-          delegatedAmountDisplay: formatUsdcUnits(account.delegatedAmount),
+          amountDisplay: formatSolLamports(account.amount),
+          delegatedAmountDisplay: formatSolLamports(account.delegatedAmount),
         })),
       },
     };
@@ -168,7 +211,7 @@ export async function setTreasuryAccount(env, body, now = Date.now()) {
   let tokenAccount;
   try {
     owner = parsePublicKey(body?.owner, 'owner address');
-    tokenAccount = parsePublicKey(body?.tokenAccount, 'USDC token account');
+    tokenAccount = parsePublicKey(body?.tokenAccount, 'wSOL token account');
   } catch (error) {
     return { status: 400, body: { error: sanitizeErrorMessage(error) } };
   }
@@ -176,10 +219,10 @@ export async function setTreasuryAccount(env, body, now = Date.now()) {
   try {
     const state = await fetchTokenAccountState(env, tokenAccount, {
       expectedOwner: owner,
-      expectedMint: getUsdcMint(env),
+      expectedMint: getWsolMint(env),
     });
     await setSetting(env.DB, 'treasury_owner', owner, now);
-    await setSetting(env.DB, 'treasury_token_account', tokenAccount, now);
+    await setSetting(env.DB, 'treasury_wsol_account', tokenAccount, now);
     return {
       status: 200,
       body: {
@@ -187,9 +230,10 @@ export async function setTreasuryAccount(env, body, now = Date.now()) {
         treasury: {
           owner,
           tokenAccount,
-          usdcBalance: formatUsdcUnits(state.amount),
+          accountExists: true,
+          wsolBalance: formatSolLamports(state.amount),
           delegate: state.delegate,
-          delegatedAmount: formatUsdcUnits(state.delegatedAmount),
+          delegatedAmount: formatSolLamports(state.delegatedAmount),
           accountOwner: state.owner,
           mint: state.mint,
         },
@@ -200,27 +244,70 @@ export async function setTreasuryAccount(env, body, now = Date.now()) {
   }
 }
 
-export async function prepareApprove(env, body) {
-  let allowance;
+export async function prepareWrap(env, body) {
+  let lamports;
   try {
-    allowance = parseUnits(body?.allowanceUnits, 'allowanceUnits', {
-      allowZero: true,
-    });
+    lamports = parseUnits(body?.lamports, 'lamports');
   } catch (error) {
     return { status: 400, body: { error: error.message } };
   }
-  if (allowance > MAX_APPROVE_UNITS) {
+  if (lamports > MAX_WRAP_LAMPORTS) {
     return {
       status: 400,
-      body: { error: 'Allowance exceeds the 1,000,000 USDC safety cap.' },
+      body: { error: 'Wrap amount exceeds the 100 SOL safety cap.' },
     };
   }
 
-  const treasury = await getTreasurySettings(env.DB);
+  const treasury = await getTreasurySettings(env.DB, env);
+  let owner;
+  try {
+    owner = parsePublicKey(body?.owner || treasury.owner, 'treasury owner');
+  } catch (error) {
+    return { status: 400, body: { error: sanitizeErrorMessage(error) } };
+  }
+
+  try {
+    const prepared = await buildWrapSolTransaction(env, {
+      owner,
+      lamports,
+      tokenAccount: treasury.tokenAccount,
+    });
+    return {
+      status: 200,
+      body: {
+        ...prepared,
+        solDisplay: formatSolLamports(lamports),
+      },
+    };
+  } catch (error) {
+    const status = error instanceof PayoutConfigError ? 409 : 400;
+    return { status, body: { error: sanitizeErrorMessage(error) } };
+  }
+}
+
+export async function prepareApprove(env, body) {
+  let allowance;
+  try {
+    allowance = parseUnits(
+      body?.allowanceLamports ?? body?.allowanceUnits,
+      'allowanceLamports',
+      { allowZero: true },
+    );
+  } catch (error) {
+    return { status: 400, body: { error: error.message } };
+  }
+  if (allowance > MAX_APPROVE_LAMPORTS) {
+    return {
+      status: 400,
+      body: { error: 'Allowance exceeds the 1,000 SOL safety cap.' },
+    };
+  }
+
+  const treasury = await getTreasurySettings(env.DB, env);
   if (!treasury.owner || !treasury.tokenAccount) {
     return {
       status: 409,
-      body: { error: 'Set the treasury USDC account before approving a delegate.' },
+      body: { error: 'Set the treasury wSOL account before approving a delegate.' },
     };
   }
 
@@ -228,13 +315,13 @@ export async function prepareApprove(env, body) {
     const prepared = await buildApproveDelegateTransaction(env, {
       owner: treasury.owner,
       tokenAccount: treasury.tokenAccount,
-      allowanceUnits: allowance,
+      allowanceLamports: allowance,
     });
     return {
       status: 200,
       body: {
         ...prepared,
-        allowanceDisplay: formatUsdcUnits(allowance),
+        allowanceDisplay: formatSolLamports(allowance),
       },
     };
   } catch (error) {
@@ -257,7 +344,7 @@ export async function prepareFundFee(env, body) {
     };
   }
 
-  const treasury = await getTreasurySettings(env.DB);
+  const treasury = await getTreasurySettings(env.DB, env);
   let from;
   try {
     from = parsePublicKey(body?.from || treasury.owner, 'source wallet');
@@ -277,7 +364,7 @@ export async function prepareFundFee(env, body) {
       status: 200,
       body: {
         ...prepared,
-        solDisplay: (Number(lamports) / 1_000_000_000).toFixed(4),
+        solDisplay: formatSolLamports(lamports),
       },
     };
   } catch (error) {

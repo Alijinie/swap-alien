@@ -109,8 +109,8 @@ export function WalletSheet({ open, onClose }: WalletSheetProps) {
             </span>
             <h2 className="empty-title">Connect your Alien wallet</h2>
             <p className="empty-text">
-              Swap Alien pays USDC to the Solana wallet connected in Alien.
-              Connect to choose your payout wallet.
+              Swap Alien pays native SOL to the Solana wallet connected in
+              Alien. Connect to choose your payout wallet.
             </p>
           </div>
           <Button

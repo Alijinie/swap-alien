@@ -8,6 +8,8 @@ import {
   expirePendingOrders,
   getOrderRow,
   getQuotaSummary,
+  getTreasurySettings,
+  serializeOrder,
 } from '../src/store.js';
 import { processCron, retryOrderByAdmin } from '../src/payout.js';
 import { handlePaymentWebhook } from '../src/webhook.js';
@@ -18,6 +20,7 @@ import {
 } from './helpers/d1.mjs';
 
 const PAYOUT_ADDRESS = '11111111111111111111111111111111';
+const SOL_PRICE_200_USD = 200_000_000n;
 
 function makeEnv(overrides = {}) {
   const DB = createTestD1();
@@ -26,14 +29,18 @@ function makeEnv(overrides = {}) {
     DB,
     ALIEN_MINIAPP_ADDRESS: 'a'.repeat(32),
     WEBHOOK_PUBLIC_KEY: keys.publicKeyHex,
+    SOL_PRICE_USD_MICROS: SOL_PRICE_200_USD.toString(),
     ...overrides,
   };
   return { env, keys };
 }
 
-async function makeOrder(env, { subject = 'user-1', usdcUnits = '250000', now = 1000, isTest = false } = {}) {
+async function makeOrder(
+  env,
+  { subject = 'user-1', usdUnits = '250000', now = 1000, isTest = false } = {},
+) {
   const limits = getLimits(env);
-  const quote = quoteOrder({ usdcUnits }, limits);
+  const quote = quoteOrder({ usdUnits }, limits, SOL_PRICE_200_USD);
   const result = await createOrder(
     env,
     { subject, quote, payoutAddress: PAYOUT_ADDRESS, isTest },
@@ -58,9 +65,23 @@ function paymentPayload(env, order, overrides = {}) {
   };
 }
 
-test('order creation reserves quota and cancel releases it', async () => {
+test('default treasury owner is FtL6v99sDn627cB7GUzg5Xke7SdawmSw8ELErxKYXWBb with derived wSOL ATA', async () => {
   const { env } = makeEnv();
-  const order = await makeOrder(env, { usdcUnits: '250000' });
+  const treasury = await getTreasurySettings(env.DB, env);
+  assert.equal(treasury.owner, 'FtL6v99sDn627cB7GUzg5Xke7SdawmSw8ELErxKYXWBb');
+  assert.ok(treasury.tokenAccount && treasury.tokenAccount.length > 30);
+  assert.equal(treasury.isDefaultOwner, true);
+  assert.equal(treasury.isDefaultTokenAccount, true);
+});
+
+test('order creation reserves USD-equivalent quota, stores SOL lamports, and cancel releases it', async () => {
+  const { env } = makeEnv();
+  const order = await makeOrder(env, { usdUnits: '250000' });
+
+  const serialized = serializeOrder(order);
+  assert.equal(serialized.usdUnits, '250000');
+  assert.equal(serialized.solLamports, '1250000'); // $0.25 at $200/SOL = 0.00125 SOL
+  assert.equal(serialized.solUsdMicros, '200000000');
 
   let quota = await getQuotaSummary(env, 'user-1', 1_000_000n);
   assert.equal(quota.reservedUnits, '250000');
@@ -82,10 +103,10 @@ test('order creation reserves quota and cancel releases it', async () => {
 
 test('lifetime cap and pending order limit are enforced', async () => {
   const { env } = makeEnv();
-  await makeOrder(env, { usdcUnits: '600000' });
+  await makeOrder(env, { usdUnits: '600000' });
 
   const limits = getLimits(env);
-  const overQuote = quoteOrder({ usdcUnits: '500000' }, limits);
+  const overQuote = quoteOrder({ usdUnits: '500000' }, limits, SOL_PRICE_200_USD);
   const over = await createOrder(
     env,
     { subject: 'user-1', quote: overQuote, payoutAddress: PAYOUT_ADDRESS, isTest: false },
@@ -97,10 +118,10 @@ test('lifetime cap and pending order limit are enforced', async () => {
   assert.equal(over.quota.remainingUnits, '400000');
 
   // Different user can still create orders; 3 pending max.
-  await makeOrder(env, { subject: 'user-2', usdcUnits: '10000' });
-  await makeOrder(env, { subject: 'user-2', usdcUnits: '10000' });
-  await makeOrder(env, { subject: 'user-2', usdcUnits: '10000' });
-  const quote = quoteOrder({ usdcUnits: '10000' }, limits);
+  await makeOrder(env, { subject: 'user-2', usdUnits: '10000' });
+  await makeOrder(env, { subject: 'user-2', usdUnits: '10000' });
+  await makeOrder(env, { subject: 'user-2', usdUnits: '10000' });
+  const quote = quoteOrder({ usdUnits: '10000' }, limits, SOL_PRICE_200_USD);
   const tooMany = await createOrder(
     env,
     { subject: 'user-2', quote, payoutAddress: PAYOUT_ADDRESS, isTest: false },
@@ -113,7 +134,7 @@ test('lifetime cap and pending order limit are enforced', async () => {
 
 test('expiring pending orders releases reserved quota', async () => {
   const { env } = makeEnv();
-  const order = await makeOrder(env, { usdcUnits: '250000', now: 1000 });
+  const order = await makeOrder(env, { usdUnits: '250000', now: 1000 });
   assert.equal(order.expires_at, 1000 + 900_000);
 
   const expiredCount = await expirePendingOrders(env, 1000 + 900_000 + 1);
@@ -127,7 +148,7 @@ test('expiring pending orders releases reserved quota', async () => {
 
 test('finalized payment converts reservation to used and triggers payout attempt', async () => {
   const { env, keys } = makeEnv();
-  const order = await makeOrder(env, { usdcUnits: '250000' });
+  const order = await makeOrder(env, { usdUnits: '250000' });
   const payload = paymentPayload(env, order);
 
   const waitUntilPromises = [];
@@ -169,7 +190,7 @@ test('finalized payment converts reservation to used and triggers payout attempt
 
 test('failed payment releases reservation and marks order payment_failed', async () => {
   const { env, keys } = makeEnv();
-  const order = await makeOrder(env, { usdcUnits: '250000' });
+  const order = await makeOrder(env, { usdUnits: '250000' });
   const payload = paymentPayload(env, order, { status: 'failed', txHash: null });
 
   const result = await handlePaymentWebhook(
@@ -189,7 +210,7 @@ test('failed payment releases reservation and marks order payment_failed', async
 
 test('webhook rejects invalid signature, wrong recipient, wrong amount, unknown invoice', async () => {
   const { env, keys } = makeEnv();
-  const order = await makeOrder(env, { usdcUnits: '250000' });
+  const order = await makeOrder(env, { usdUnits: '250000' });
 
   const badSig = await handlePaymentWebhook(
     makeSignedWebhookRequest(paymentPayload(env, order), keys, {
@@ -236,7 +257,7 @@ test('webhook rejects invalid signature, wrong recipient, wrong amount, unknown 
 
 test('payment after expiry becomes late_payment and admin retry enforces quota', async () => {
   const { env, keys } = makeEnv();
-  const order = await makeOrder(env, { usdcUnits: '250000', now: 1000 });
+  const order = await makeOrder(env, { usdUnits: '250000', now: 1000 });
 
   const cronSummary = await processCron(env, 1000 + 900_000 + 1);
   assert.equal(cronSummary.expired, 1);
@@ -276,7 +297,7 @@ test('payment after expiry becomes late_payment and admin retry enforces quota',
 
 test('test orders never touch quota and require test-enabled webhooks', async () => {
   const { env, keys } = makeEnv({ ENABLE_TEST_ORDERS: 'true' });
-  const order = await makeOrder(env, { usdcUnits: '250000', isTest: true });
+  const order = await makeOrder(env, { usdUnits: '250000', isTest: true });
   const quota = await getQuotaSummary(env, 'user-1', 1_000_000n);
   assert.equal(quota.reservedUnits, '0');
   assert.equal(quota.usedUnits, '0');
@@ -314,8 +335,8 @@ test('test webhook for real order and real webhook for test order are rejected',
     ENABLE_TEST_ORDERS: 'true',
     ALLOW_TEST_WEBHOOKS: 'true',
   });
-  const realOrder = await makeOrder(env, { usdcUnits: '250000', isTest: false });
-  const testOrder = await makeOrder(env, { usdcUnits: '250000', isTest: true });
+  const realOrder = await makeOrder(env, { usdUnits: '250000', isTest: false });
+  const testOrder = await makeOrder(env, { usdUnits: '250000', isTest: true });
 
   const testForReal = await handlePaymentWebhook(
     makeSignedWebhookRequest(

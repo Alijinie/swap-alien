@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Sheet } from "@/components/ui/sheet";
 import { Spinner } from "@/components/ui/spinner";
 import type { MeResponse } from "@/lib/api";
-import { formatUsdc } from "@/lib/swap-math";
+import { formatUsd } from "@/lib/swap-math";
 import { OrderList } from "./order-list";
 
 interface HistorySheetProps {
@@ -35,7 +35,7 @@ export function HistorySheet({
       onClose={onClose}
       eyebrow="Your swaps"
       title="Swap history"
-      description="Every ALIEN → USDC swap made with your Alien account."
+      description="Every ALIEN → SOL swap made with your Alien account."
       footer={
         <div className="sheet-actions">
           <Button
@@ -73,12 +73,12 @@ export function HistorySheet({
               <div>
                 <span className="history-quota-label">Lifetime limit</span>
                 <strong>
-                  {formatUsdc(me.quota.remainingUnits)} USDC remaining
+                  ${formatUsd(me.quota.remainingUnits)} remaining
                 </strong>
               </div>
               <span className="history-quota-meta">
-                {formatUsdc(me.quota.usedUnits)} USDC used ·{" "}
-                {formatUsdc(me.quota.limitUnits)} USDC max
+                ${formatUsd(me.quota.usedUnits)} used · $
+                {formatUsd(me.quota.limitUnits)} max
               </span>
             </div>
 
@@ -87,7 +87,7 @@ export function HistorySheet({
               onCancel={onCancel}
               cancellingInvoice={cancellingInvoice}
               emptyTitle="No swaps yet"
-              emptyText="Sell ALIEN for USDC from the swap screen and your orders will show up here."
+              emptyText="Sell ALIEN for SOL from the swap screen and your orders will show up here."
             />
           </>
         )}

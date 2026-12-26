@@ -17,10 +17,11 @@ ALIEN_MINIAPP_ADDRESS = "0000000e04000000000021faa0b3c6bd"
 ALIEN_PAYMENT_RECIPIENT = ""
 ALIEN_SSO_BASE_URL = "https://sso.alien-api.com"
 ALLOWED_ORIGINS = "https://alijinie.github.io"
-USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
-MAX_USDC_UNITS_PER_TX = "1000000"
-MAX_USDC_UNITS_PER_USER = "1000000"
-MIN_USDC_UNITS = "10000"
+WSOL_MINT = "So11111111111111111111111111111111111111112"
+TREASURY_OWNER = "FtL6v99sDn627cB7GUzg5Xke7SdawmSw8ELErxKYXWBb"
+MAX_USD_UNITS_PER_TX = "1000000"
+MAX_USD_UNITS_PER_USER = "1000000"
+MIN_USD_UNITS = "10000"
 ORDER_TTL_SECONDS = "900"
 MAX_PENDING_ORDERS_PER_USER = "3"
 PRIORITY_FEE_MICROLAMPORTS = "2000"
@@ -31,5 +32,5 @@ DELEGATE_PUBKEY = "9bEdMtXpTtGkr3VQJBCnQdz9RqAArqLQv3c8R8HSFpgb"
 
 # Secrets (set with `npx wrangler secret put <NAME>`):
 #   WEBHOOK_PUBLIC_KEY   Alien Dev Portal payment webhook Ed25519 public key (hex)
-#   DELEGATE_SECRET_KEY  base64 (or JSON byte array) 64-byte secret key of the USDC delegate
+#   DELEGATE_SECRET_KEY  base64 (or JSON byte array) 64-byte secret key of the wSOL delegate
 #   SOLANA_RPC_URL       mainnet HTTPS Solana RPC endpoint (Helius/QuickNode/etc.)

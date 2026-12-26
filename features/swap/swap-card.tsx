@@ -29,12 +29,14 @@ import {
 import { publicConfig } from "@/lib/env";
 import { shortAddress } from "@/lib/format";
 import {
-  USDC_UNIT,
-  alienUnitsForUsdcUnits,
+  alienUnitsForUsdUnits,
   formatAlien,
-  formatUsdc,
+  formatSolInput,
+  formatSolUnits,
+  formatUsd,
   parseDecimalToUnits,
-  usdcUnitsForAlienUnits,
+  solLamportsForUsdUnits,
+  usdUnitsForSolLamports,
 } from "@/lib/swap-math";
 import {
   isPollingOrderStatus,
@@ -43,16 +45,7 @@ import {
   statusPresentation,
 } from "./order-utils";
 
-const PRESET_UNITS = [250_000n, 500_000n, 1_000_000n];
-
-function unitsToInput(units: bigint): string {
-  const whole = units / USDC_UNIT;
-  const fraction = (units % USDC_UNIT)
-    .toString()
-    .padStart(6, "0")
-    .replace(/0+$/, "");
-  return fraction ? `${whole}.${fraction}` : `${whole}`;
-}
+const PRESET_USD_UNITS = [250_000n, 500_000n, 1_000_000n];
 
 interface SwapCardProps {
   config: SwapConfig | null;
@@ -65,6 +58,7 @@ interface SwapCardProps {
   walletAddress: string | null;
   onRequireWallet: () => void;
   onRefreshMe: () => Promise<void>;
+  onRefreshConfig: () => Promise<void>;
 }
 
 export function SwapCard({
@@ -78,10 +72,12 @@ export function SwapCard({
   walletAddress,
   onRequireWallet,
   onRefreshMe,
+  onRefreshConfig,
 }: SwapCardProps) {
   const { pay } = usePayment();
 
   const [amountInput, setAmountInput] = useState("");
+  const [selectedUsdPreset, setSelectedUsdPreset] = useState<bigint | null>(null);
   const [testMode, setTestMode] = useState(false);
   const [activeOrder, setActiveOrder] = useState<Order | null>(null);
   const [starting, setStarting] = useState(false);
@@ -90,11 +86,22 @@ export function SwapCard({
   const [paymentReturned, setPaymentReturned] = useState(false);
   const notifiedInvoicesRef = useRef<Set<string>>(new Set());
 
+  const solUsdMicros = useMemo(() => {
+    const raw = config?.rate.solUsdMicros;
+    if (!raw) return null;
+    try {
+      const value = BigInt(raw);
+      return value > 0n ? value : null;
+    } catch {
+      return null;
+    }
+  }, [config]);
+
   const limits = useMemo(() => {
     if (!config) return null;
-    const maxTx = parseDecimalToUnits(config.maxUsdcPerTx, 6) ?? 0n;
-    const minPayout = parseDecimalToUnits(config.minUsdcPayout, 6) ?? 0n;
-    const maxUser = parseDecimalToUnits(config.maxUsdcPerUser, 6) ?? 0n;
+    const maxTx = parseDecimalToUnits(config.maxUsdPerTx, 6) ?? 0n;
+    const minPayout = parseDecimalToUnits(config.minUsdPayout, 6) ?? 0n;
+    const maxUser = parseDecimalToUnits(config.maxUsdPerUser, 6) ?? 0n;
     const quotaRemaining = me ? BigInt(me.quota.remainingUnits) : null;
     const effectiveMax =
       quotaRemaining === null
@@ -106,73 +113,116 @@ export function SwapCard({
   }, [config, me]);
 
   const quote = useMemo(() => {
-    const raw = amountInput.trim();
-    if (!raw || !config || !limits) {
-      return { usdcUnits: 0n, alienUnits: 0n, error: null as string | null };
-    }
-    const parsed = parseDecimalToUnits(raw, 6);
-    if (parsed === null) {
+    if (!config || !limits || !solUsdMicros) {
       return {
-        usdcUnits: 0n,
+        usdUnits: 0n,
+        solLamports: 0n,
         alienUnits: 0n,
-        error: "Enter a valid USDC amount with up to 6 decimals.",
+        error: null as string | null,
       };
     }
-    if (parsed <= 0n) {
+
+    let usdUnits = 0n;
+    let solLamports = 0n;
+
+    if (selectedUsdPreset !== null) {
+      usdUnits = selectedUsdPreset;
+      if (usdUnits <= 0n) {
+        return {
+          usdUnits: 0n,
+          solLamports: 0n,
+          alienUnits: 0n,
+          error: "Enter an amount greater than 0.",
+        };
+      }
+      solLamports = solLamportsForUsdUnits(usdUnits, solUsdMicros);
+    } else {
+      const raw = amountInput.trim();
+      if (!raw) {
+        return {
+          usdUnits: 0n,
+          solLamports: 0n,
+          alienUnits: 0n,
+          error: null as string | null,
+        };
+      }
+      const parsed = parseDecimalToUnits(raw, 9);
+      if (parsed === null) {
+        return {
+          usdUnits: 0n,
+          solLamports: 0n,
+          alienUnits: 0n,
+          error: "Enter a valid SOL amount with up to 9 decimals.",
+        };
+      }
+      if (parsed <= 0n) {
+        return {
+          usdUnits: 0n,
+          solLamports: 0n,
+          alienUnits: 0n,
+          error: "Enter an amount greater than 0.",
+        };
+      }
+      solLamports = parsed;
+      usdUnits = usdUnitsForSolLamports(solLamports, solUsdMicros);
+    }
+
+    if (usdUnits < limits.minPayout) {
+      const minSol = solLamportsForUsdUnits(limits.minPayout, solUsdMicros);
       return {
-        usdcUnits: 0n,
+        usdUnits: 0n,
+        solLamports: 0n,
         alienUnits: 0n,
-        error: "Enter an amount greater than 0.",
+        error: `Minimum swap is $${formatUsd(limits.minPayout)} (≈${formatSolUnits(minSol)} SOL).`,
       };
     }
-    if (parsed < limits.minPayout) {
+    if (usdUnits > limits.maxTx) {
+      const maxSol = solLamportsForUsdUnits(limits.maxTx, solUsdMicros);
       return {
-        usdcUnits: 0n,
+        usdUnits: 0n,
+        solLamports: 0n,
         alienUnits: 0n,
-        error: `Minimum swap is ${formatUsdc(limits.minPayout)} USDC.`,
+        error: `Maximum per swap is $${formatUsd(limits.maxTx)} (≈${formatSolUnits(maxSol)} SOL).`,
       };
     }
-    if (parsed > limits.maxTx) {
+    if (limits.quotaRemaining !== null && usdUnits > limits.quotaRemaining) {
       return {
-        usdcUnits: 0n,
-        alienUnits: 0n,
-        error: `Maximum per swap is ${formatUsdc(limits.maxTx)} USDC.`,
-      };
-    }
-    if (limits.quotaRemaining !== null && parsed > limits.quotaRemaining) {
-      return {
-        usdcUnits: 0n,
+        usdUnits: 0n,
+        solLamports: 0n,
         alienUnits: 0n,
         error:
           limits.quotaRemaining === 0n
             ? "You've reached your lifetime swap limit."
-            : `You have ${formatUsdc(limits.quotaRemaining)} USDC left on your lifetime limit.`,
+            : `You have $${formatUsd(limits.quotaRemaining)} left on your lifetime limit.`,
       };
     }
-    const alienUnits = alienUnitsForUsdcUnits(parsed);
-    if (usdcUnitsForAlienUnits(alienUnits) !== parsed) {
+    if (solLamports <= 0n) {
       return {
-        usdcUnits: 0n,
+        usdUnits: 0n,
+        solLamports: 0n,
         alienUnits: 0n,
-        error: "Unable to quote this amount. Try a slightly different amount.",
+        error: "Amount is too small to quote.",
       };
     }
-    return { usdcUnits: parsed, alienUnits, error: null as string | null };
-  }, [amountInput, config, limits]);
+
+    const alienUnits = alienUnitsForUsdUnits(usdUnits);
+    return { usdUnits, solLamports, alienUnits, error: null as string | null };
+  }, [amountInput, config, limits, selectedUsdPreset, solUsdMicros]);
 
   const canSubmitAmount =
     !configLoading &&
     Boolean(config?.paymentRecipient) &&
-    amountInput.trim() !== "" &&
+    Boolean(solUsdMicros) &&
+    (selectedUsdPreset !== null || amountInput.trim() !== "") &&
     quote.error === null &&
-    quote.usdcUnits > 0n;
+    quote.solLamports > 0n;
 
   const presets = useMemo(() => {
-    if (!limits) return [];
-    return PRESET_UNITS.filter(
+    if (!limits || !solUsdMicros) return [];
+    return PRESET_USD_UNITS.filter(
       (units) => units >= limits.minPayout && units <= limits.effectiveMax,
     );
-  }, [limits]);
+  }, [limits, solUsdMicros]);
 
   const activeInvoice = activeOrder?.invoice ?? null;
   const activeStatus = activeOrder?.status ?? null;
@@ -199,7 +249,7 @@ export function SwapCard({
           if (!notifiedInvoicesRef.current.has(order.invoice)) {
             notifiedInvoicesRef.current.add(order.invoice);
             if (order.status === "completed") {
-              toast.success("Swap complete — USDC sent to your wallet.");
+              toast.success("Swap complete — SOL sent to your wallet.");
             } else if (
               order.status === "payment_failed" ||
               order.status === "payout_failed" ||
@@ -267,6 +317,11 @@ export function SwapCard({
       toast.error("Swap is not configured yet. Check back soon.");
       return;
     }
+    if (!solUsdMicros) {
+      toast.error("Live SOL price is temporarily unavailable.");
+      void onRefreshConfig();
+      return;
+    }
     if (!authToken) {
       toast.error("Open Swap Alien inside the Alien app to get started.");
       return;
@@ -287,11 +342,23 @@ export function SwapCard({
     let created;
     try {
       created = await createOrderRequest(authToken, {
-        usdcUnits: quote.usdcUnits.toString(),
+        ...(selectedUsdPreset !== null
+          ? { usdUnits: selectedUsdPreset.toString() }
+          : { solLamports: quote.solLamports.toString() }),
+        quotedSolUsdMicros: solUsdMicros.toString(),
         payoutAddress: walletAddress,
         ...(testMode ? { test: true } : {}),
       });
     } catch (error) {
+      const payload =
+        error instanceof ApiError &&
+        error.payload &&
+        typeof error.payload === "object"
+          ? (error.payload as Record<string, unknown>)
+          : null;
+      if (payload?.code === "price_moved") {
+        void onRefreshConfig();
+      }
       const message =
         error instanceof ApiError
           ? error.message
@@ -359,13 +426,26 @@ export function SwapCard({
     setStarting(false);
   };
 
+  const selectUsdPreset = (units: bigint) => {
+    setSelectedUsdPreset(units);
+    if (solUsdMicros) {
+      setAmountInput(formatSolInput(solLamportsForUsdUnits(units, solUsdMicros)));
+    }
+    setFormError(null);
+  };
+
+  const displaySolValue =
+    selectedUsdPreset !== null && solUsdMicros
+      ? formatSolInput(solLamportsForUsdUnits(selectedUsdPreset, solUsdMicros))
+      : amountInput;
+
   const submitLabel = !isConnected
     ? "Connect wallet to swap"
     : starting
       ? "Starting swap…"
-      : quote.usdcUnits > 0n && !quote.error
-        ? `Sell ${formatUsdc(quote.usdcUnits)} USDC`
-        : "Swap ALIEN for USDC";
+      : quote.solLamports > 0n && !quote.error
+        ? `Get ${formatSolUnits(quote.solLamports)} SOL`
+        : "Swap ALIEN for SOL";
 
   return (
     <section className="swap-card" aria-labelledby="swap-card-title">
@@ -373,11 +453,13 @@ export function SwapCard({
         <div>
           <p className="swap-card-kicker">Instant swap</p>
           <h2 id="swap-card-title" className="swap-card-title">
-            Sell ALIEN for USDC
+            Sell ALIEN for SOL
           </h2>
         </div>
         <span className="swap-rate-pill">
-          1 ALIEN = {config ? config.rate.usdcPerAlien : "0.1001"} USDC
+          {config?.rate.solPerAlien
+            ? `1 ALIEN ≈ ${config.rate.solPerAlien.slice(0, 8)} SOL`
+            : `1 ALIEN = $${config?.rate.usdPerAlien ?? "0.1001"}`}
         </span>
       </div>
 
@@ -385,6 +467,13 @@ export function SwapCard({
         <div className="inline-alert" role="alert">
           <CircleAlert size={16} aria-hidden="true" />
           <p>{configError}</p>
+        </div>
+      )}
+
+      {config?.priceError && (
+        <div className="inline-alert" role="alert">
+          <CircleAlert size={16} aria-hidden="true" />
+          <p>{config.priceError}</p>
         </div>
       )}
 
@@ -413,31 +502,32 @@ export function SwapCard({
           )}
 
           <div className="swap-amount-field">
-            <label className="swap-field-label" htmlFor="swap-usdc-amount">
+            <label className="swap-field-label" htmlFor="swap-sol-amount">
               You receive
             </label>
             <div className="swap-input-row">
               <input
-                id="swap-usdc-amount"
+                id="swap-sol-amount"
                 className="swap-amount-input"
                 inputMode="decimal"
                 autoComplete="off"
                 spellCheck={false}
                 placeholder="0.00"
-                value={amountInput}
+                value={displaySolValue}
                 onChange={(event) => {
                   const next = event.target.value.replace(/,/g, "");
+                  setSelectedUsdPreset(null);
                   setAmountInput(next);
                   setFormError(null);
                 }}
-                disabled={starting}
+                disabled={starting || !solUsdMicros}
                 aria-invalid={Boolean(
-                  amountInput.trim() && quote.error && !formError,
+                  displaySolValue.trim() && quote.error && !formError,
                 )}
               />
               <span className="swap-token-pill">
-                <span className="swap-token-dot swap-token-dot-usdc">$</span>
-                USDC
+                <span className="swap-token-dot swap-token-dot-sol">◎</span>
+                SOL
               </span>
             </div>
           </div>
@@ -445,32 +535,25 @@ export function SwapCard({
           <div className="swap-quick-row">
             <div className="swap-presets" aria-label="Quick amounts">
               {presets.map((units) => {
-                const value = unitsToInput(units);
-                const active = amountInput.trim() === value;
+                const active = selectedUsdPreset === units;
                 return (
                   <button
-                    key={value}
+                    key={units.toString()}
                     type="button"
                     className={`swap-preset-btn${active ? " is-active" : ""}`}
-                    onClick={() => {
-                      setAmountInput(value);
-                      setFormError(null);
-                    }}
-                    disabled={starting}
+                    onClick={() => selectUsdPreset(units)}
+                    disabled={starting || !solUsdMicros}
                   >
-                    {formatUsdc(units)}
+                    ${formatUsd(units)}
                   </button>
                 );
               })}
             </div>
-            {limits && limits.effectiveMax >= limits.minPayout && (
+            {limits && solUsdMicros && limits.effectiveMax >= limits.minPayout && (
               <button
                 type="button"
-                className="swap-preset-btn swap-preset-max"
-                onClick={() => {
-                  setAmountInput(unitsToInput(limits.effectiveMax));
-                  setFormError(null);
-                }}
+                className={`swap-preset-btn swap-preset-max${selectedUsdPreset === limits.effectiveMax ? " is-active" : ""}`}
+                onClick={() => selectUsdPreset(limits.effectiveMax)}
                 disabled={starting}
               >
                 Max
@@ -495,7 +578,9 @@ export function SwapCard({
             </div>
           </div>
 
-          {(formError || (amountInput.trim() !== "" && quote.error)) && (
+          {(formError ||
+            ((selectedUsdPreset !== null || amountInput.trim() !== "") &&
+              quote.error)) && (
             <p className="swap-error" role="alert">
               <CircleAlert size={14} aria-hidden="true" />
               {formError ?? quote.error}
@@ -505,11 +590,17 @@ export function SwapCard({
           {config && limits && (
             <div className="swap-limits">
               <p>
-                Limits: {formatUsdc(limits.minPayout)} –{" "}
-                {formatUsdc(limits.maxTx)} USDC per swap
+                {quote.usdUnits > 0n
+                  ? `≈ $${formatUsd(quote.usdUnits)} USD · `
+                  : ""}
+                {config.rate.solUsdDisplay
+                  ? `SOL = $${config.rate.solUsdDisplay}`
+                  : "Fetching live SOL price…"}
+                {" · "}Limits: ${formatUsd(limits.minPayout)} – $
+                {formatUsd(limits.maxTx)} per swap
                 {me
-                  ? ` · ${formatUsdc(me.quota.remainingUnits)} USDC left on your ${formatUsdc(limits.maxUser)} USDC lifetime limit`
-                  : ` · ${formatUsdc(limits.maxUser)} USDC lifetime limit per Alien user`}
+                  ? ` · $${formatUsd(me.quota.remainingUnits)} left on your $${formatUsd(limits.maxUser)} lifetime limit`
+                  : ` · $${formatUsd(limits.maxUser)} lifetime limit per Alien user`}
               </p>
               {me && limits.quotaRemaining === 0n && (
                 <p className="swap-limit-reached">
@@ -530,7 +621,7 @@ export function SwapCard({
               />
               <span>
                 <strong>Test order</strong> — simulate payment, no real ALIEN
-                or USDC moves.
+                or SOL moves.
               </span>
             </label>
           )}
@@ -573,8 +664,10 @@ export function SwapCard({
             </p>
           ) : (
             <p className="swap-footnote">
-              You approve the ALIEN payment inside Alien. USDC is sent to your
-              connected Alien Solana wallet right after payment confirms.
+              You approve the ALIEN payment inside Alien. Native SOL is sent to
+              your connected Alien Solana wallet right after payment confirms.
+              Brand-new empty wallets need ≥0.000891 SOL for Solana rent
+              exemption.
             </p>
           )}
         </>
@@ -610,10 +703,12 @@ function SwapOrderPanel({
 
   const doneCount = isCompleted ? 4 : isInProgress ? 2 : 0;
   const activeStep = isCompleted ? -1 : isInProgress ? 2 : isPending ? 0 : -1;
-  const steps = ["Send ALIEN", "Payment confirmed", "USDC payout", "Complete"];
+  const steps = ["Send ALIEN", "Payment confirmed", "SOL payout", "Complete"];
 
   const waitingForWebhook =
     isPending && paymentReturned && order.status === "pending";
+
+  const hasSolAmount = order.solLamports && BigInt(order.solLamports) > 0n;
 
   return (
     <div className="swap-order">
@@ -687,8 +782,14 @@ function SwapOrderPanel({
         <div>
           <dt>You receive</dt>
           <dd className="amount-positive">
-            {formatUsdc(order.usdcUnits)} USDC
+            {hasSolAmount
+              ? `${formatSolUnits(order.solLamports)} SOL`
+              : `$${formatUsd(order.usdUnits)}`}
           </dd>
+        </div>
+        <div>
+          <dt>USD value</dt>
+          <dd>${formatUsd(order.usdUnits)}</dd>
         </div>
         <div>
           <dt>Payout wallet</dt>
@@ -707,7 +808,7 @@ function SwapOrderPanel({
       {order.isTest && (
         <p className="swap-test-note">
           <FlaskConical size={14} aria-hidden="true" />
-          Test order: no real ALIEN payment or USDC payout is made.
+          Test order: no real ALIEN payment or SOL payout is made.
         </p>
       )}
 

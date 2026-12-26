@@ -28,7 +28,7 @@ import {
 } from "@/lib/api";
 import { assetPath } from "@/lib/assets";
 import { publicConfig, validatePublicConfig } from "@/lib/env";
-import { formatUsdc } from "@/lib/swap-math";
+import { formatUsd } from "@/lib/swap-math";
 import { HistorySheet } from "./history-sheet";
 import { OrderList } from "./order-list";
 import { SwapCard } from "./swap-card";
@@ -37,20 +37,20 @@ const STEPS = [
   {
     number: "01",
     Icon: Wallet,
-    title: "Pick your USDC amount",
-    text: "Choose how much USDC you want. We calculate the exact ALIEN needed at the fixed 0.1001 USDC per ALIEN rate.",
+    title: "Pick your SOL amount",
+    text: "Choose how much SOL you want (or pick a USD preset). We quote the exact ALIEN at $0.1001 per ALIEN using live SOL/USD spot pricing.",
   },
   {
     number: "02",
     Icon: ShieldCheck,
     title: "Pay ALIEN in Alien",
-    text: "Approve the native Aliencoin payment inside Alien. The payment is verified by a signed webhook before any USDC moves.",
+    text: "Approve the native Aliencoin payment inside Alien. The payment is verified by a signed webhook before any SOL moves.",
   },
   {
     number: "03",
     Icon: ArrowRight,
-    title: "Receive USDC on Solana",
-    text: "USDC is sent from the treasury to your connected Alien Solana wallet, usually confirming within seconds.",
+    title: "Receive native SOL on Solana",
+    text: "The treasury's wrapped SOL is atomically unwrapped via delegate allowance and sent as native SOL to your connected Alien Solana wallet.",
   },
 ];
 
@@ -93,6 +93,20 @@ export function SwapApp() {
         if (!controller.signal.aborted) setConfigLoading(false);
       });
     return () => controller.abort();
+  }, []);
+
+  const refreshConfig = useCallback(async () => {
+    try {
+      const data = await fetchConfig();
+      setConfig(data);
+      setConfigError(null);
+    } catch (error) {
+      setConfigError(
+        error instanceof ApiError
+          ? error.message
+          : "Couldn't refresh swap settings.",
+      );
+    }
   }, []);
 
   useEffect(() => {
@@ -202,9 +216,10 @@ export function SwapApp() {
   const isAdmin = Boolean(activeMe?.isAdmin);
   const isAdminView = view === "admin" && isAdmin && Boolean(authToken);
 
-  const maxPerSwap = config?.maxUsdcPerTx ?? "1";
-  const maxPerUser = config?.maxUsdcPerUser ?? "1";
-  const rate = config?.rate.usdcPerAlien ?? "0.1001";
+  const maxPerSwap = config?.maxUsdPerTx ?? "1";
+  const maxPerUser = config?.maxUsdPerUser ?? "1";
+  const rateUsd = config?.rate.usdPerAlien ?? "0.1001";
+  const solUsdDisplay = config?.rate.solUsdDisplay;
   const recentOrders = activeMe ? activeMe.orders.slice(0, 4) : [];
 
   return (
@@ -305,39 +320,41 @@ export function SwapApp() {
               <div className="hero-copy">
                 <span className="eyebrow-pill">
                   <Sparkles size={14} aria-hidden="true" />
-                  Aliencoin → Solana USDC
+                  Aliencoin → Solana SOL
                 </span>
                 <h1 id="hero-title" className="hero-title">
                   Turn ALIEN into{" "}
-                  <span className="text-gradient">Solana USDC.</span>
+                  <span className="text-gradient">Solana SOL.</span>
                 </h1>
                 <p className="hero-lede">
-                  Sell native Aliencoin for mainnet USDC at a fixed {rate} USDC
-                  per ALIEN. USDC lands in your connected Alien Solana wallet
-                  right after your payment confirms.
+                  Sell native Aliencoin for native Solana SOL valued at $
+                  {rateUsd} per ALIEN
+                  {solUsdDisplay ? ` (live SOL = $${solUsdDisplay})` : ""}. SOL
+                  lands in your connected Alien Solana wallet right after your
+                  payment confirms.
                 </p>
 
                 <ul className="hero-points" aria-label="Highlights">
                   <li>
                     <Check size={15} aria-hidden="true" />
-                    Fixed {rate} USDC per ALIEN
+                    ${rateUsd} per ALIEN with live SOL/USD rate
                   </li>
                   <li>
                     <Check size={15} aria-hidden="true" />
-                    Up to {maxPerSwap} USDC per swap
+                    Up to ${maxPerSwap} equivalent per swap
                   </li>
                   <li>
                     <Check size={15} aria-hidden="true" />
-                    {maxPerUser} USDC lifetime limit per Alien ID
+                    ${maxPerUser} lifetime limit per Alien ID
                   </li>
                 </ul>
 
                 <div className="swap-hero-note">
                   <ShieldCheck size={16} aria-hidden="true" />
                   <p>
-                    Payments are signed in Alien. USDC is paid from a treasury
-                    using an SPL Token delegate, so your wallet never shares
-                    keys.
+                    Payments are signed in Alien. The treasury keeps custody in
+                    wrapped SOL (wSOL) with an SPL Token delegate that unwraps
+                    atomically to send native SOL.
                   </p>
                 </div>
               </div>
@@ -353,6 +370,7 @@ export function SwapApp() {
                 walletAddress={address}
                 onRequireWallet={handleRequireWallet}
                 onRefreshMe={refreshMe}
+                onRefreshConfig={refreshConfig}
               />
             </section>
 
@@ -382,10 +400,9 @@ export function SwapApp() {
                     <p className="swap-activity-quota">
                       Lifetime limit:{" "}
                       <strong>
-                        {formatUsdc(activeMe.quota.remainingUnits)} USDC
-                        remaining
+                        ${formatUsd(activeMe.quota.remainingUnits)} remaining
                       </strong>{" "}
-                      of {formatUsdc(activeMe.quota.limitUnits)} USDC
+                      of ${formatUsd(activeMe.quota.limitUnits)}
                     </p>
                   )}
                   <OrderList
@@ -402,12 +419,13 @@ export function SwapApp() {
               <div className="how-heading">
                 <p className="section-kicker">How it works</p>
                 <h2 id="how-title" className="section-title">
-                  Three steps from ALIEN to USDC.
+                  Three steps from ALIEN to SOL.
                 </h2>
                 <p className="section-lede">
                   Swap Alien credits the exact ALIEN amount to the provider
                   address. Once the Alien payment webhook confirms the payment,
-                  the worker sends USDC to your wallet automatically.
+                  the worker unwraps treasury wSOL and sends native SOL to your
+                  wallet automatically.
                 </p>
               </div>
 
@@ -431,10 +449,10 @@ export function SwapApp() {
               <div className="how-note">
                 <ArrowRight size={16} aria-hidden="true" />
                 <p>
-                  The rate is fixed at {rate} USDC per ALIEN. Each swap is
-                  limited to {maxPerSwap} USDC and each Alien ID has a{" "}
-                  {maxPerUser} USDC lifetime limit. Payouts are SPL Token USDC
-                  on Solana mainnet.
+                  ALIEN is valued at ${rateUsd} per ALIEN and converted to SOL
+                  at the live SOL/USD spot rate when you create an order. Each
+                  swap is limited to ${maxPerSwap} equivalent and each Alien ID
+                  has a ${maxPerUser} lifetime limit.
                 </p>
               </div>
             </section>
@@ -450,9 +468,12 @@ export function SwapApp() {
           <span>Swap Alien</span>
         </div>
         <p className="footer-text">
-          Built for Alien on Solana mainnet. {rate} USDC per ALIEN · max{" "}
-          {maxPerSwap} USDC per swap · {maxPerUser} USDC lifetime per Alien ID.
-          USDC mint: {config?.usdcMint ?? "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"}.
+          Built for Alien on Solana mainnet. ${rateUsd} per ALIEN (live SOL/USD)
+          · max ${maxPerSwap} per swap · ${maxPerUser} lifetime per Alien ID.
+          Treasury:{" "}
+          {config?.treasuryOwner ??
+            "FtL6v99sDn627cB7GUzg5Xke7SdawmSw8ELErxKYXWBb"}
+          .
         </p>
       </footer>
 

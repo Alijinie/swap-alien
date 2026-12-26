@@ -2,20 +2,21 @@ import { PublicKey } from '@solana/web3.js';
 import {
   getAdminState,
   getTransactionStatus,
-  lookupUsdcAddress,
+  lookupWsolAddress,
   prepareApprove,
   prepareFundFee,
+  prepareWrap,
   retryAdminOrder,
   setTreasuryAccount,
 } from './admin.js';
 import { isAdminIdentity, verifyBearerRequest } from './auth.js';
 import {
-  areTestWebhooksEnabled,
   getAdminAlienIds,
+  getDefaultTreasuryOwner,
   getLimits,
   getMiniappAddress,
   getPaymentRecipient,
-  getUsdcMint,
+  getWsolMint,
   isTestOrdersEnabled,
 } from './config.js';
 import {
@@ -24,14 +25,18 @@ import {
   jsonResponse,
   readJsonBody,
 } from './http.js';
-import { processCron } from './payout.js';
+import { processCron, sanitizeErrorMessage } from './payout.js';
+import { getSolUsdPrice } from './price-feed.js';
 import {
   QuoteError,
-  alienUnitsForUsdcUnits,
+  alienUnitsForUsdUnits,
   formatAlienUnits,
-  formatUsdcUnits,
+  formatSolLamports,
+  formatUsdUnits,
+  isPriceWithinTolerance,
   publicRate,
   quoteOrder,
+  solLamportsForUsdUnits,
 } from './pricing.js';
 import {
   cancelOrder,
@@ -39,6 +44,7 @@ import {
   expirePendingOrders,
   getOrderRow,
   getQuotaSummary,
+  getTreasurySettings,
   listOrdersForSubject,
   serializeOrder,
 } from './store.js';
@@ -49,21 +55,41 @@ const SITE_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
 };
 
-function buildPublicConfig(env) {
+async function buildPublicConfig(env, now = Date.now()) {
   const limits = getLimits(env);
   const miniapp = getMiniappAddress(env);
+  const treasury = await getTreasurySettings(env.DB, env);
+
+  let priceQuote = null;
+  let priceError = null;
+  try {
+    priceQuote = await getSolUsdPrice(env, { now });
+  } catch (error) {
+    priceError = sanitizeErrorMessage(error);
+  }
+
   return {
     miniapp,
     providerAddress: miniapp,
     paymentRecipient: getPaymentRecipient(env),
-    rate: publicRate(),
-    usdcMint: getUsdcMint(env),
-    maxUsdcPerTx: formatUsdcUnits(limits.maxTxUnits),
-    maxUsdcPerUser: formatUsdcUnits(limits.maxUserUnits),
-    minUsdcPayout: formatUsdcUnits(limits.minPayoutUnits),
-    maxAlienForOneUsdc: formatAlienUnits(
-      alienUnitsForUsdcUnits(limits.maxTxUnits),
-    ),
+    treasuryOwner: treasury.owner || getDefaultTreasuryOwner(env),
+    wsolMint: getWsolMint(env),
+    rate: publicRate(priceQuote),
+    priceError,
+    maxUsdPerTx: formatUsdUnits(limits.maxTxUnits),
+    maxUsdPerUser: formatUsdUnits(limits.maxUserUnits),
+    minUsdPayout: formatUsdUnits(limits.minPayoutUnits),
+    maxSolPerTx: priceQuote
+      ? formatSolLamports(
+          solLamportsForUsdUnits(limits.maxTxUnits, priceQuote.solUsdMicros),
+        )
+      : null,
+    minSolPayout: priceQuote
+      ? formatSolLamports(
+          solLamportsForUsdUnits(limits.minPayoutUnits, priceQuote.solUsdMicros),
+        )
+      : null,
+    maxAlienPerTx: formatAlienUnits(alienUnitsForUsdUnits(limits.maxTxUnits)),
     testModeEnabled: isTestOrdersEnabled(env),
     adminEnabled: getAdminAlienIds(env).length > 0,
   };
@@ -94,9 +120,9 @@ async function routeRequest(request, env, ctx) {
   }
 
   if (path === '/api/config' && method === 'GET') {
-    return jsonResponse(buildPublicConfig(env), 200, {
+    return jsonResponse(await buildPublicConfig(env, now), 200, {
       ...cors,
-      'Cache-Control': 'public, max-age=30',
+      'Cache-Control': 'public, max-age=15',
     });
   }
 
@@ -150,7 +176,7 @@ async function routeRequest(request, env, ctx) {
       ).toBase58();
     } catch {
       return errorResponse(
-        'Connect your Alien Solana wallet so we have a USDC payout address.',
+        'Connect your Alien Solana wallet so we have a SOL payout address.',
         400,
         cors,
       );
@@ -161,12 +187,46 @@ async function routeRequest(request, env, ctx) {
       return errorResponse('Test orders are disabled.', 403, cors);
     }
 
+    let priceQuote;
+    try {
+      priceQuote = await getSolUsdPrice(env, { now });
+    } catch (error) {
+      return errorResponse(
+        sanitizeErrorMessage(error),
+        503,
+        cors,
+        { code: 'price_unavailable' },
+      );
+    }
+
+    const quotedRaw = String(body.quotedSolUsdMicros ?? '').trim();
+    if (quotedRaw) {
+      if (!/^\d+$/.test(quotedRaw)) {
+        return errorResponse('Invalid quotedSolUsdMicros value.', 400, cors, {
+          code: 'invalid_request',
+        });
+      }
+      if (!isPriceWithinTolerance(BigInt(quotedRaw), priceQuote.solUsdMicros)) {
+        return errorResponse(
+          'SOL price moved while preparing your swap. Please review the updated quote and try again.',
+          409,
+          cors,
+          { code: 'price_moved', rate: publicRate(priceQuote) },
+        );
+      }
+    }
+
     const limits = getLimits(env);
     let quote;
     try {
       quote = quoteOrder(
-        { alienUnits: body.alienUnits, usdcUnits: body.usdcUnits },
+        {
+          alienUnits: body.alienUnits,
+          usdUnits: body.usdUnits,
+          solLamports: body.solLamports,
+        },
         limits,
+        priceQuote.solUsdMicros,
       );
     } catch (error) {
       if (error instanceof QuoteError) {
@@ -262,10 +322,12 @@ async function routeRequest(request, env, ctx) {
       const body = await readJsonBody(request);
       if (!body) return errorResponse('Invalid JSON body', 400, cors);
 
-      if (path === '/api/admin/lookup-usdc') {
-        result = await lookupUsdcAddress(env, body);
+      if (path === '/api/admin/lookup-wsol') {
+        result = await lookupWsolAddress(env, body);
       } else if (path === '/api/admin/treasury') {
         result = await setTreasuryAccount(env, body, now);
+      } else if (path === '/api/admin/prepare-wrap') {
+        result = await prepareWrap(env, body);
       } else if (path === '/api/admin/prepare-approve') {
         result = await prepareApprove(env, body);
       } else if (path === '/api/admin/prepare-fund-fee') {
