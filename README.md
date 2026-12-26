@@ -5,19 +5,16 @@ An Alien mini app that lets users sell native Aliencoin (ALIEN) for **native Sol
 - **Frontend**: Next.js static export on GitHub Pages (`https://alijinie.github.io/swap-alien/`)
 - **Backend**: Cloudflare Worker `swap-alien-api` with a D1 database and a 1-minute cron trigger
 - **Wallet**: Alien SSO (`@alien-id/miniapps-auth-client`), Alien Payment request (`@alien-id/miniapps-react`), and the Alien Solana wallet (`@alien-id/miniapps-solana-provider`)
-- **Treasury owner**: `FtL6v99sDn627cB7GUzg5Xke7SdawmSw8ELErxKYXWBb` (holds wrapped SOL `wSOL` with an SPL Token delegate allowance)
+- **Payout wallet**: `9bEdMtXpTtGkr3VQJBCnQdz9RqAArqLQv3c8R8HSFpgb` (holds native SOL directly; sends a single `SystemProgram.transfer` per paid order)
+- **ALIEN payment recipient**: `aln1qqqqqqgpqqqqqqqqgjjrtkf9wgjy4auw` (`0000000101000000000044a435d92572`)
 
 ## How it works
 
 1. The user enters a target **SOL** amount (or picks a USD preset / Max). The app calculates the exact ALIEN amount at **$0.1001 per ALIEN** converted with live SOL/USD spot pricing.
 2. `POST /api/orders` fetches the live SOL/USD price (with a 2% slippage check against `quotedSolUsdMicros`), checks the per-user USD-equivalent quota, locks the exact `solLamports` and `alienUnits`, and returns an invoice plus the ALIEN payment request.
 3. The user approves the ALIEN payment inside Alien. The `payment:request` bridge call uses `token: "ALIEN"`, `network: "alien"`, and the order invoice.
-4. Alien sends a signed webhook (`POST /api/webhooks/payment`, v3 Ed25519) to the Worker. The Worker verifies the signature, checks recipient/amount/network/decimals, converts the reservation to used quota, and marks the order paid.
-5. The Worker builds a single atomic Solana transaction signed by the delegate:
-   - creates the delegate's wSOL ATA idempotently,
-   - transfers `solLamports` wSOL from the treasury wSOL ATA via delegate allowance,
-   - closes the delegate's wSOL ATA (unwrapping to native SOL and refunding the rent in the same transaction), and
-   - sends exact native SOL lamports to the user's connected Alien Solana wallet.
+4. Alien sends a signed webhook (`POST /api/webhooks/payment`, v3 Ed25519) to the Worker. The Worker verifies the signature, checks recipient (accepting equivalent 32-char hex or `aln1...` Bech32), amount, network, and decimals, converts the reservation to used quota, and marks the order paid.
+5. The Worker builds and signs a single direct `SystemProgram.transfer` transaction from the payout wallet (`DELEGATE_PUBKEY` / `DELEGATE_SECRET_KEY`) straight to the user's connected Alien Solana wallet.
 6. The frontend polls `GET /api/orders/:invoice` every 2 seconds until the order reaches a terminal state.
 
 ### Limits
@@ -38,8 +35,7 @@ Legacy `MAX_USDC_UNITS_PER_TX`, `MAX_USDC_UNITS_PER_USER`, and `MIN_USDC_UNITS` 
 
 - The signed payout transaction and its `lastValidBlockHeight` are persisted **before** the first broadcast.
 - The cron re-broadcasts the exact same signed bytes while the block height is still valid, so a retry can never pay twice.
-- The treasury wallet (`FtL6v99sDn627cB7GUzg5Xke7SdawmSw8ELErxKYXWBb`) keeps custody of its wSOL; the delegate only has an SPL Token allowance and can be revoked to `0 SOL` at any time.
-- Because the delegate unwraps wSOL by closing its own temporary ATA inside the same transaction, ATA rent (~0.00204 SOL) is recycled on every payout. Keep ~0.05 SOL on the delegate wallet for transaction fees and transient rent.
+- Keep only the native SOL float needed for active swaps in the payout wallet (`9bEdMtXpTtGkr3VQJBCnQdz9RqAArqLQv3c8R8HSFpgb`). You can top it up directly from any Solana wallet or exchange—no wSOL wrapping or delegate approvals are required.
 - Live SOL/USD pricing falls back across Coinbase, Kraken, and Binance with a 30-second cache and sanity bounds (`$1`–`$100,000`).
 - Brand-new empty recipient wallets need at least `0.00089088 SOL` total to satisfy Solana rent exemption.
 
@@ -56,7 +52,7 @@ Fresh installs can run `npm run db:schema:remote` directly.
 
 ## Local development
 
-Requirements: Node 24+ (the Worker tests use `node:sqlite`), npm, and optionally the Cloudflare Wrangler CLI via `npx wrangler`.
+Requirements: Node 22+, npm, and optionally the Cloudflare Wrangler CLI via `npx wrangler`.
 
 ### Worker
 
@@ -90,48 +86,39 @@ Edit `worker/wrangler.toml` for non-secret variables:
 
 | Variable | Purpose |
 | --- | --- |
-| `ALIEN_MINIAPP_ADDRESS` | Provider/miniapp address (32 hex chars). Used as the Alien JWT audience and default payment recipient. |
-| `ALIEN_PAYMENT_RECIPIENT` | Optional override for the ALIEN payment recipient. Defaults to `ALIEN_MINIAPP_ADDRESS`. |
-| `TREASURY_OWNER` | Solana treasury owner wallet (`FtL6v99sDn627cB7GUzg5Xke7SdawmSw8ELErxKYXWBb`). |
-| `WSOL_MINT` | Wrapped SOL mint (`So11111111111111111111111111111111111111112`). |
+| `ALIEN_MINIAPP_ADDRESS` | Miniapp provider address (32 hex chars). Used as the Alien JWT audience (`auth.js`). |
+| `ALIEN_PAYMENT_RECIPIENT` | Optional override for the ALIEN payment recipient (accepts 32-char hex or `aln1...` Bech32; normalized to hex). Defaults to `ALIEN_MINIAPP_ADDRESS`. |
+| `DELEGATE_PUBKEY` | Public key of the direct native SOL payout wallet (reuses the existing variable name so secrets don't need to be rotated). |
 | `SOL_PRICE_USD_MICROS` | Optional fixed SOL/USD price override in micro-USD (for local dev/testing only). |
 | `MAX_USD_UNITS_PER_TX`, `MAX_USD_UNITS_PER_USER`, `MIN_USD_UNITS` | USD-equivalent limits (6 decimals). |
 | `ORDER_TTL_SECONDS`, `MAX_PENDING_ORDERS_PER_USER`, `PRIORITY_FEE_MICROLAMPORTS` | Order timing and Solana priority fee. |
 | `ENABLE_TEST_ORDERS`, `ALLOW_TEST_WEBHOOKS` | Staging/testing toggles. Keep `ALLOW_TEST_WEBHOOKS = "false"` in production. |
 | `ADMIN_ALIEN_IDS` | Comma-separated Alien user IDs allowed to use `/api/admin/*`. |
-| `DELEGATE_PUBKEY` | Expected wSOL delegate pubkey. |
 
 Secrets (set with `npx wrangler secret put <NAME>`):
 
 - `WEBHOOK_PUBLIC_KEY` — Alien Dev Portal payment webhook Ed25519 public key (hex).
-- `DELEGATE_SECRET_KEY` — 64-byte secret key for the wSOL delegate (base64 or JSON byte array).
+- `DELEGATE_SECRET_KEY` — 64-byte secret key for the direct native SOL payout wallet (base64 or JSON byte array).
 - `SOLANA_RPC_URL` — HTTPS Solana mainnet RPC endpoint.
 
-## Admin bootstrap (inside Alien)
+## Funding payouts
 
-1. Open the deployed app inside Alien with a wallet listed in `ADMIN_ALIEN_IDS`.
-2. Open **Admin** from the header.
-3. Connect the treasury owner Solana wallet (`FtL6v99sDn627cB7GUzg5Xke7SdawmSw8ELErxKYXWBb`).
-4. Use **Wrap SOL to wSOL** to fund the treasury's canonical wSOL ATA.
-5. Approve a delegate allowance in SOL (e.g. `0.1` SOL; revoke to `0` at any time).
-6. Send `~0.05 SOL` to the delegate address for transaction fees and transient unwrap rent.
+1. Send native SOL directly to `9bEdMtXpTtGkr3VQJBCnQdz9RqAArqLQv3c8R8HSFpgb` from any Solana wallet or exchange (or use **Send SOL to payout wallet** in **Admin** inside Alien).
+2. No wrapping or delegate approval is required.
+3. Open **Admin** inside Alien to monitor the live balance, estimated max-size swaps remaining, readiness checks, and failed/late orders.
 
 ## API overview
 
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
 | `GET` | `/health` | None | Worker health check. |
-| `GET` | `/api/config` | None | Public swap config (live SOL/USD price, limits, treasury owner, wSOL mint). |
+| `GET` | `/api/config` | None | Public swap config (live SOL/USD price, limits, recipient hex & Bech32, payout wallet). |
 | `GET` | `/api/me` | Bearer | Current Alien user, admin flag, USD-equivalent quota summary, last 25 orders. |
 | `POST` | `/api/orders` | Bearer | Create an order from `solLamports`, `usdUnits`, or `alienUnits` plus `payoutAddress` (optional `quotedSolUsdMicros`, `test: true`). |
 | `GET` | `/api/orders/:invoice` | Bearer | Fetch one of your orders. |
 | `POST` | `/api/orders/:invoice/cancel` | Bearer | Cancel a pending order and release its reservation. |
-| `POST` | `/api/webhooks/payment` | Ed25519 | Alien payment webhook v3. |
-| `GET` | `/api/admin/state` | Admin bearer | Treasury wSOL/native balances, delegate, live price, readiness, limits, recent orders/failures. |
-| `POST` | `/api/admin/lookup-wsol` | Admin bearer | Find wSOL token accounts and native SOL balance for a wallet. |
-| `POST` | `/api/admin/treasury` | Admin bearer | Validate and save the treasury wSOL account. |
-| `POST` | `/api/admin/prepare-wrap` | Admin bearer | Build an unsigned SOL → wSOL wrap transaction for the treasury owner to sign. |
-| `POST` | `/api/admin/prepare-approve` | Admin bearer | Build an unsigned `approveChecked` transaction (wSOL, 9 decimals). |
-| `POST` | `/api/admin/prepare-fund-fee` | Admin bearer | Build an unsigned SOL transfer to the delegate. |
+| `POST` | `/api/webhooks/payment` | Ed25519 | Alien payment webhook v3 (accepts equivalent hex or `aln1...` Bech32 recipient). |
+| `GET` | `/api/admin/state` | Admin bearer | Payout wallet balance, Alien recipient, live price, readiness, limits, recent orders/failures. |
+| `POST` | `/api/admin/prepare-fund-wallet` | Admin bearer | Build an unsigned native SOL transfer to the payout wallet (alias: `/api/admin/prepare-fund-fee`). |
 | `POST` | `/api/admin/tx-status` | Admin bearer | Check a Solana signature's confirmation status. |
 | `POST` | `/api/admin/retry` | Admin bearer | Retry a failed payout or approve a late payment. |

@@ -1,6 +1,3 @@
-import { NATIVE_MINT, getAssociatedTokenAddressSync } from '@solana/spl-token';
-import { PublicKey } from '@solana/web3.js';
-import { getDefaultTreasuryOwner, getWsolMint } from './config.js';
 import { formatUsdUnits } from './pricing.js';
 
 export async function getOrderRow(db, invoice) {
@@ -400,33 +397,4 @@ export async function setSetting(db, key, value, now) {
     )
     .bind(key, String(value), now)
     .run();
-}
-
-export async function getTreasurySettings(db, env = null) {
-  const [storedOwner, storedTokenAccount] = await Promise.all([
-    getSetting(db, 'treasury_owner'),
-    getSetting(db, 'treasury_wsol_account'),
-  ]);
-  const owner = storedOwner || (env ? getDefaultTreasuryOwner(env) : null);
-  let tokenAccount = storedTokenAccount;
-
-  if (!tokenAccount && owner) {
-    try {
-      const mintPk = env ? new PublicKey(getWsolMint(env)) : NATIVE_MINT;
-      tokenAccount = getAssociatedTokenAddressSync(
-        mintPk,
-        new PublicKey(owner),
-        true,
-      ).toBase58();
-    } catch {
-      tokenAccount = null;
-    }
-  }
-
-  return {
-    owner,
-    tokenAccount,
-    isDefaultOwner: !storedOwner && Boolean(owner),
-    isDefaultTokenAccount: !storedTokenAccount && Boolean(tokenAccount),
-  };
 }

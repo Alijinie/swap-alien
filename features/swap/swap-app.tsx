@@ -50,7 +50,7 @@ const STEPS = [
     number: "03",
     Icon: ArrowRight,
     title: "Receive native SOL on Solana",
-    text: "The treasury's wrapped SOL is atomically unwrapped via delegate allowance and sent as native SOL to your connected Alien Solana wallet.",
+    text: "Once confirmed, native SOL is sent directly from the swap payout wallet to your connected Alien Solana wallet.",
   },
 ];
 
@@ -352,9 +352,9 @@ export function SwapApp() {
                 <div className="swap-hero-note">
                   <ShieldCheck size={16} aria-hidden="true" />
                   <p>
-                    Payments are signed in Alien. The treasury keeps custody in
-                    wrapped SOL (wSOL) with an SPL Token delegate that unwraps
-                    atomically to send native SOL.
+                    Payments are signed in Alien. Once confirmed by webhook,
+                    native SOL is sent straight to your connected Alien Solana
+                    wallet in a single transfer.
                   </p>
                 </div>
               </div>
@@ -422,10 +422,10 @@ export function SwapApp() {
                   Three steps from ALIEN to SOL.
                 </h2>
                 <p className="section-lede">
-                  Swap Alien credits the exact ALIEN amount to the provider
-                  address. Once the Alien payment webhook confirms the payment,
-                  the worker unwraps treasury wSOL and sends native SOL to your
-                  wallet automatically.
+                  Swap Alien credits the exact ALIEN amount to the configured
+                  recipient address. Once the Alien payment webhook confirms the
+                  payment, the worker sends native SOL straight to your wallet
+                  automatically.
                 </p>
               </div>
 
@@ -470,10 +470,7 @@ export function SwapApp() {
         <p className="footer-text">
           Built for Alien on Solana mainnet. ${rateUsd} per ALIEN (live SOL/USD)
           · max ${maxPerSwap} per swap · ${maxPerUser} lifetime per Alien ID.
-          Treasury:{" "}
-          {config?.treasuryOwner ??
-            "FtL6v99sDn627cB7GUzg5Xke7SdawmSw8ELErxKYXWBb"}
-          .
+          {config?.payoutWallet ? ` Payout wallet: ${config.payoutWallet}.` : ""}
         </p>
       </footer>
 

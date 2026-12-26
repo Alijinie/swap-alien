@@ -1,17 +1,58 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  alienAddressesEqual,
+  formatAlienBech32,
+  normalizeAlienAddress,
+} from '../src/alien-address.js';
+import { getPaymentRecipient, getPaymentRecipientBech32 } from '../src/config.js';
+import {
   validatePaymentPayload,
   verifyWebhookSignature,
 } from '../src/webhook.js';
 import { createWebhookKeys, makeSignedWebhookRequest } from './helpers/d1.mjs';
 
+const TARGET_BECH32 = 'aln1qqqqqqgpqqqqqqqqgjjrtkf9wgjy4auw';
+const TARGET_HEX = '0000000101000000000044a435d92572';
+
 const env = {
-  ALIEN_MINIAPP_ADDRESS: 'a'.repeat(32),
+  ALIEN_MINIAPP_ADDRESS: '0000000e04000000000021faa0b3c6bd',
+  ALIEN_PAYMENT_RECIPIENT: TARGET_HEX,
 };
 const order = {
   alien_units: '9990009991',
 };
+
+test('Alien Bech32 and hex address conversion round-trips cleanly', () => {
+  assert.equal(normalizeAlienAddress(TARGET_BECH32), TARGET_HEX);
+  assert.equal(normalizeAlienAddress(TARGET_BECH32.toUpperCase()), TARGET_HEX);
+  assert.equal(normalizeAlienAddress(TARGET_HEX), TARGET_HEX);
+  assert.equal(formatAlienBech32(TARGET_HEX), TARGET_BECH32);
+  assert.equal(formatAlienBech32(TARGET_BECH32), TARGET_BECH32);
+
+  // Invalid checksum, mixed case, wrong HRP, and wrong length are rejected.
+  assert.equal(normalizeAlienAddress('aln1qqqqqqgpqqqqqqqqgjjrtkf9wgjy4auq'), null);
+  assert.equal(normalizeAlienAddress('Aln1qqqqqqgpqqqqqqqqgjjrtkf9wgjy4auw'), null);
+  assert.equal(normalizeAlienAddress('sol1qqqqqqgpqqqqqqqqgjjrtkf9wgjy4auw'), null);
+  assert.equal(normalizeAlienAddress('abcd'), null);
+
+  assert.equal(alienAddressesEqual(TARGET_BECH32, TARGET_HEX), true);
+  assert.equal(alienAddressesEqual(TARGET_HEX, env.ALIEN_MINIAPP_ADDRESS), false);
+  assert.equal(alienAddressesEqual('aln1qqqqqqgpqqqqqqqqgjjrtkf9wgjy4auq', TARGET_HEX), false);
+});
+
+test('getPaymentRecipient normalizes hex or Bech32 override without changing miniapp address', () => {
+  assert.equal(getPaymentRecipient(env), TARGET_HEX);
+  assert.equal(getPaymentRecipientBech32(env), TARGET_BECH32);
+  assert.equal(
+    getPaymentRecipient({ ...env, ALIEN_PAYMENT_RECIPIENT: TARGET_BECH32 }),
+    TARGET_HEX,
+  );
+  assert.equal(
+    getPaymentRecipient({ ALIEN_MINIAPP_ADDRESS: env.ALIEN_MINIAPP_ADDRESS }),
+    env.ALIEN_MINIAPP_ADDRESS,
+  );
+});
 
 test('verifyWebhookSignature accepts valid Ed25519 signature and rejects tampering', async () => {
   const keys = createWebhookKeys();
@@ -34,9 +75,9 @@ test('verifyWebhookSignature accepts valid Ed25519 signature and rejects tamperi
   assert.equal(await verifyWebhookSignature(keys.publicKeyHex, signature, ''), false);
 });
 
-test('validatePaymentPayload checks recipient, amount, network, decimals, status', () => {
+test('validatePaymentPayload accepts equivalent hex or Bech32 recipient and checks fields', () => {
   const base = {
-    recipient: env.ALIEN_MINIAPP_ADDRESS,
+    recipient: TARGET_HEX,
     amount: order.alien_units,
     network: 'alien',
     decimals: 9,
@@ -44,9 +85,21 @@ test('validatePaymentPayload checks recipient, amount, network, decimals, status
     status: 'finalized',
   };
   assert.equal(validatePaymentPayload(base, order, env), null);
+  assert.equal(
+    validatePaymentPayload({ ...base, recipient: TARGET_BECH32 }, order, env),
+    null,
+  );
+  assert.equal(
+    validatePaymentPayload(
+      { ...base, recipient: TARGET_HEX },
+      order,
+      { ...env, ALIEN_PAYMENT_RECIPIENT: TARGET_BECH32 },
+    ),
+    null,
+  );
 
   assert.match(
-    validatePaymentPayload({ ...base, recipient: 'b'.repeat(32) }, order, env),
+    validatePaymentPayload({ ...base, recipient: env.ALIEN_MINIAPP_ADDRESS }, order, env),
     /recipient/,
   );
   assert.match(

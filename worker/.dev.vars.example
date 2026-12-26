@@ -1,4 +1,5 @@
 # Copy to .dev.vars for local `wrangler dev` (never commit .dev.vars).
 WEBHOOK_PUBLIC_KEY=
+# 64-byte secret key (base64 or JSON byte array) of the direct native SOL payout wallet
 DELEGATE_SECRET_KEY=
 SOLANA_RPC_URL=https://mainnet.helius-rpc.com/?api-key=YOUR_KEY

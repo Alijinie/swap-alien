@@ -1,29 +1,26 @@
 import {
   MIN_NEW_ACCOUNT_RENT_LAMPORTS,
+  estimatePayoutFeeLamports,
   getLimits,
-  getWsolMint,
 } from './config.js';
 import { formatSolLamports, formatUsdUnits } from './pricing.js';
 import {
-  MIN_DELEGATE_SOL_FOR_UNWRAP,
   PayoutConfigError,
   broadcastRawTransaction,
   buildSignedPayoutTransaction,
   confirmSignatureWithPolling,
-  fetchTokenAccountState,
   getConnection,
   getCurrentBlockHeight,
-  getDelegatePubkey,
+  getPayoutWalletPubkey,
   getSignatureStatus,
   getSolBalance,
-  hasDelegateSecret,
+  hasPayoutSecret,
 } from './solana.js';
 import {
   addUsedQuota,
   expirePendingOrders,
   getOrderRow,
   getQuotaSummary,
-  getTreasurySettings,
   serializeOrder,
 } from './store.js';
 
@@ -128,57 +125,30 @@ async function submitNewPayout(env, order, now, connection) {
     );
   }
 
-  const treasury = await getTreasurySettings(env.DB, env);
-  if (!treasury.owner || !treasury.tokenAccount) {
-    throw new PayoutConfigError(
-      'Treasury wSOL account is not configured. Set it up in Admin.',
-    );
-  }
-  if (!hasDelegateSecret(env)) {
+  if (!hasPayoutSecret(env)) {
     throw new PayoutConfigError(
       'DELEGATE_SECRET_KEY is not configured on the worker.',
     );
   }
-  const delegatePubkey = getDelegatePubkey(env);
-  if (!delegatePubkey) {
-    throw new PayoutConfigError('Delegate public key is not configured.');
+  const payoutWallet = getPayoutWalletPubkey(env);
+  if (!payoutWallet) {
+    throw new PayoutConfigError('Payout wallet public key is not configured.');
   }
 
-  const expectedMint = getWsolMint(env);
-  let tokenState;
-  try {
-    tokenState = await fetchTokenAccountState(env, treasury.tokenAccount, {
-      expectedOwner: treasury.owner,
-      expectedMint,
-    });
-  } catch (error) {
+  const feeBuffer = estimatePayoutFeeLamports(
+    getLimits(env).priorityFeeMicroLamports,
+  );
+  const walletBalance = BigInt(await getSolBalance(connection, payoutWallet));
+  const required = amount + feeBuffer;
+  if (walletBalance < required) {
     throw new Error(
-      `Treasury wSOL account (${treasury.tokenAccount}) is not ready: ${sanitizeErrorMessage(error)}. Wrap SOL in Admin first.`,
+      `Payout wallet (${payoutWallet}) has ${formatSolLamports(walletBalance)} SOL, but ${formatSolLamports(required)} SOL is required (including network fee). Send native SOL directly to the payout wallet.`,
     );
   }
-  if (tokenState.isFrozen) {
-    throw new Error('Treasury wSOL token account is frozen.');
-  }
-  if (BigInt(tokenState.amount) < amount) {
+  const remainingAfter = walletBalance - required;
+  if (remainingAfter > 0n && remainingAfter < MIN_NEW_ACCOUNT_RENT_LAMPORTS) {
     throw new Error(
-      `Treasury has ${formatSolLamports(tokenState.amount)} wSOL but ${formatSolLamports(amount)} SOL is required.`,
-    );
-  }
-  if (!tokenState.delegate || tokenState.delegate !== delegatePubkey) {
-    throw new Error(
-      'wSOL delegate approval is missing or points to a different key. Approve the delegate in Admin.',
-    );
-  }
-  if (BigInt(tokenState.delegatedAmount) < amount) {
-    throw new Error(
-      `Delegate allowance is too low (${formatSolLamports(tokenState.delegatedAmount)} SOL). Approve more in Admin.`,
-    );
-  }
-
-  const delegateBalance = BigInt(await getSolBalance(connection, delegatePubkey));
-  if (delegateBalance < MIN_DELEGATE_SOL_FOR_UNWRAP) {
-    throw new Error(
-      `Delegate wallet has ${formatSolLamports(delegateBalance)} SOL; keep at least 0.0025 SOL for transient wSOL unwrap rent and fees.`,
+      `Payout wallet (${payoutWallet}) would drop below Solana rent exemption (${formatSolLamports(MIN_NEW_ACCOUNT_RENT_LAMPORTS)} SOL) after this payout. Top up the payout wallet with native SOL.`,
     );
   }
 
@@ -194,7 +164,6 @@ async function submitNewPayout(env, order, now, connection) {
   }
 
   const tx = await buildSignedPayoutTransaction(env, {
-    sourceTokenAccount: treasury.tokenAccount,
     recipientOwner: order.payout_address,
     amountLamports: amount,
   });

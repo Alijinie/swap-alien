@@ -1,13 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { Keypair, SystemProgram, Transaction } from '@solana/web3.js';
 import {
   formatUsdMicros,
   getSolUsdPrice,
   parseUsdPriceToMicros,
   resetSolPriceCache,
 } from '../src/price-feed.js';
-import { deriveWsolAta } from '../src/solana.js';
-import { DEFAULT_TREASURY_OWNER } from '../src/config.js';
+import {
+  MIN_PAYOUT_FEE_BUFFER_LAMPORTS,
+  estimatePayoutFeeLamports,
+} from '../src/config.js';
+import { buildSignedPayoutTransaction } from '../src/solana.js';
 
 test('parseUsdPriceToMicros enforces sanity bounds and decimal precision', () => {
   assert.equal(parseUsdPriceToMicros('185.42'), 185_420_000n);
@@ -47,13 +51,41 @@ test('getSolUsdPrice falls back across providers and caches results', async () =
   assert.equal(calls, 2);
 });
 
-test('deriveWsolAta returns deterministic ATA for default treasury owner', () => {
-  assert.equal(
-    DEFAULT_TREASURY_OWNER,
-    'FtL6v99sDn627cB7GUzg5Xke7SdawmSw8ELErxKYXWBb',
+test('estimatePayoutFeeLamports reserves safe minimum and scales with priority fee', () => {
+  assert.equal(estimatePayoutFeeLamports(0), MIN_PAYOUT_FEE_BUFFER_LAMPORTS);
+  assert.equal(estimatePayoutFeeLamports(2_000), MIN_PAYOUT_FEE_BUFFER_LAMPORTS);
+  assert.equal(estimatePayoutFeeLamports(1_000_000), 205_000n);
+});
+
+test('buildSignedPayoutTransaction builds a single direct native SOL transfer', async () => {
+  const sender = Keypair.generate();
+  const recipient = Keypair.generate();
+  const secretBase64 = Buffer.from(sender.secretKey).toString('base64');
+
+  const txInfo = await buildSignedPayoutTransaction(
+    {
+      DELEGATE_SECRET_KEY: secretBase64,
+      PRIORITY_FEE_MICROLAMPORTS: '0',
+    },
+    {
+      recipientOwner: recipient.publicKey.toBase58(),
+      amountLamports: 1_250_000n,
+      blockhashInfo: {
+        blockhash: '11111111111111111111111111111111',
+        lastValidBlockHeight: 12345,
+      },
+    },
   );
-  const ata1 = deriveWsolAta(DEFAULT_TREASURY_OWNER);
-  const ata2 = deriveWsolAta(DEFAULT_TREASURY_OWNER);
-  assert.equal(ata1, ata2);
-  assert.notEqual(ata1, DEFAULT_TREASURY_OWNER);
+
+  assert.equal(txInfo.sourceWallet, sender.publicKey.toBase58());
+  assert.equal(txInfo.recipientOwner, recipient.publicKey.toBase58());
+  assert.equal(txInfo.amountLamports, '1250000');
+
+  const parsed = Transaction.from(Buffer.from(txInfo.rawBase64, 'base64'));
+  assert.equal(parsed.verifySignatures(), true);
+  assert.equal(parsed.instructions.length, 1);
+  assert.equal(
+    parsed.instructions[0].programId.equals(SystemProgram.programId),
+    true,
+  );
 });

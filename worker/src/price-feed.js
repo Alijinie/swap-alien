@@ -1,5 +1,4 @@
 import {
-  DEFAULT_TREASURY_OWNER,
   MAX_SOL_USD_MICROS,
   MIN_SOL_USD_MICROS,
   USD_DECIMALS,
@@ -143,5 +142,3 @@ export async function getSolUsdPrice(
     `Unable to fetch live SOL/USD price right now (${errors.join('; ')}).`,
   );
 }
-
-export { DEFAULT_TREASURY_OWNER };

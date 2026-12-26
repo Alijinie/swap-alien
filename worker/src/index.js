@@ -2,21 +2,16 @@ import { PublicKey } from '@solana/web3.js';
 import {
   getAdminState,
   getTransactionStatus,
-  lookupWsolAddress,
-  prepareApprove,
-  prepareFundFee,
-  prepareWrap,
+  prepareFundWallet,
   retryAdminOrder,
-  setTreasuryAccount,
 } from './admin.js';
 import { isAdminIdentity, verifyBearerRequest } from './auth.js';
 import {
   getAdminAlienIds,
-  getDefaultTreasuryOwner,
   getLimits,
   getMiniappAddress,
   getPaymentRecipient,
-  getWsolMint,
+  getPaymentRecipientBech32,
   isTestOrdersEnabled,
 } from './config.js';
 import {
@@ -38,13 +33,13 @@ import {
   quoteOrder,
   solLamportsForUsdUnits,
 } from './pricing.js';
+import { getPayoutWalletPubkey } from './solana.js';
 import {
   cancelOrder,
   createOrder,
   expirePendingOrders,
   getOrderRow,
   getQuotaSummary,
-  getTreasurySettings,
   listOrdersForSubject,
   serializeOrder,
 } from './store.js';
@@ -58,7 +53,7 @@ const SITE_HEADERS = {
 async function buildPublicConfig(env, now = Date.now()) {
   const limits = getLimits(env);
   const miniapp = getMiniappAddress(env);
-  const treasury = await getTreasurySettings(env.DB, env);
+  const payoutWallet = getPayoutWalletPubkey(env);
 
   let priceQuote = null;
   let priceError = null;
@@ -72,8 +67,8 @@ async function buildPublicConfig(env, now = Date.now()) {
     miniapp,
     providerAddress: miniapp,
     paymentRecipient: getPaymentRecipient(env),
-    treasuryOwner: treasury.owner || getDefaultTreasuryOwner(env),
-    wsolMint: getWsolMint(env),
+    paymentRecipientBech32: getPaymentRecipientBech32(env),
+    payoutWallet,
     rate: publicRate(priceQuote),
     priceError,
     maxUsdPerTx: formatUsdUnits(limits.maxTxUnits),
@@ -322,16 +317,11 @@ async function routeRequest(request, env, ctx) {
       const body = await readJsonBody(request);
       if (!body) return errorResponse('Invalid JSON body', 400, cors);
 
-      if (path === '/api/admin/lookup-wsol') {
-        result = await lookupWsolAddress(env, body);
-      } else if (path === '/api/admin/treasury') {
-        result = await setTreasuryAccount(env, body, now);
-      } else if (path === '/api/admin/prepare-wrap') {
-        result = await prepareWrap(env, body);
-      } else if (path === '/api/admin/prepare-approve') {
-        result = await prepareApprove(env, body);
-      } else if (path === '/api/admin/prepare-fund-fee') {
-        result = await prepareFundFee(env, body);
+      if (
+        path === '/api/admin/prepare-fund-wallet' ||
+        path === '/api/admin/prepare-fund-fee'
+      ) {
+        result = await prepareFundWallet(env, body);
       } else if (path === '/api/admin/tx-status') {
         result = await getTransactionStatus(env, body);
       } else if (path === '/api/admin/retry') {

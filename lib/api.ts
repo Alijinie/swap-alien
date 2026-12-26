@@ -81,8 +81,8 @@ export interface SwapConfig {
   miniapp: string;
   providerAddress: string;
   paymentRecipient: string;
-  treasuryOwner: string;
-  wsolMint: string;
+  paymentRecipientBech32?: string | null;
+  payoutWallet?: string | null;
   rate: RateInfo;
   priceError: string | null;
   maxUsdPerTx: string;
@@ -148,47 +148,16 @@ export interface CreateOrderResponse {
   };
 }
 
-export interface AdminTreasurySummary {
-  owner: string | null;
-  tokenAccount: string | null;
-  isDefaultOwner?: boolean;
-  isDefaultTokenAccount?: boolean;
-  accountExists?: boolean;
-  wsolBalance: string | null;
-  nativeSolLamports?: string | null;
-  delegate: string | null;
-  delegatedAmount: string | null;
-  accountOwner: string | null;
-  mint: string | null;
-}
-
-export interface WsolTokenAccount {
-  address: string;
-  owner: string;
-  mint: string;
-  amount: string;
-  amountDisplay: string;
-  delegate: string | null;
-  delegatedAmount: string;
-  delegatedAmountDisplay: string;
-  isAta: boolean;
-  isFrozen: boolean;
-}
-
-export interface WsolLookupResponse {
-  owner: string;
-  mint: string;
-  ata: string;
-  nativeSolLamports: string;
-  nativeSolDisplay: string;
-  accounts: WsolTokenAccount[];
-}
-
 export interface AdminState {
-  delegatePubkey: string | null;
-  delegateSecretConfigured: boolean;
+  payoutWallet: string | null;
+  payoutSecretConfigured: boolean;
+  payoutWalletSolLamports: string | null;
+  minFeeBufferLamports: string;
   rpcConfigured: boolean;
   webhookKeyConfigured: boolean;
+  miniappAddress?: string | null;
+  paymentRecipient?: string | null;
+  paymentRecipientBech32?: string | null;
   paymentRecipientConfigured?: boolean;
   testOrdersEnabled?: boolean;
   testWebhooksEnabled?: boolean;
@@ -201,8 +170,6 @@ export interface AdminState {
     maxAlienPerTx: string;
     orderTtlSeconds: number;
   };
-  treasury: AdminTreasurySummary;
-  delegateSolLamports: string | null;
   rpcError: string | null;
   counts: Record<string, number>;
   recentOrders: Order[];
@@ -215,22 +182,7 @@ export interface PreparedTransaction {
   lastValidBlockHeight: number;
 }
 
-export interface PreparedWrap extends PreparedTransaction {
-  owner: string;
-  tokenAccount: string;
-  lamports: string;
-  solDisplay: string;
-}
-
-export interface PreparedApprove extends PreparedTransaction {
-  owner: string;
-  tokenAccount: string;
-  delegate: string;
-  allowanceLamports: string;
-  allowanceDisplay: string;
-}
-
-export interface PreparedFundFee extends PreparedTransaction {
+export interface PreparedFundWallet extends PreparedTransaction {
   from: string;
   to: string;
   lamports: string;
@@ -247,11 +199,6 @@ export interface RetryOrderResponse {
   outcome: string;
   errorMessage: string | null;
   order: Order;
-}
-
-export interface SaveTreasuryResponse {
-  ok: boolean;
-  treasury: AdminTreasurySummary;
 }
 
 export function fetchConfig(signal?: AbortSignal): Promise<SwapConfig> {
@@ -311,58 +258,12 @@ export function fetchAdminState(
   return apiRequest<AdminState>("/api/admin/state", { token, signal });
 }
 
-export function lookupWsolAccounts(
-  token: string,
-  address: string,
-): Promise<WsolLookupResponse> {
-  return apiRequest<WsolLookupResponse>("/api/admin/lookup-wsol", {
-    method: "POST",
-    token,
-    body: { address },
-  });
-}
-
-export function saveTreasury(
-  token: string,
-  owner: string,
-  tokenAccount: string,
-): Promise<SaveTreasuryResponse> {
-  return apiRequest<SaveTreasuryResponse>("/api/admin/treasury", {
-    method: "POST",
-    token,
-    body: { owner, tokenAccount },
-  });
-}
-
-export function prepareWrap(
-  token: string,
-  lamports: string,
-  owner?: string,
-): Promise<PreparedWrap> {
-  return apiRequest<PreparedWrap>("/api/admin/prepare-wrap", {
-    method: "POST",
-    token,
-    body: { lamports, ...(owner ? { owner } : {}) },
-  });
-}
-
-export function prepareApprove(
-  token: string,
-  allowanceLamports: string,
-): Promise<PreparedApprove> {
-  return apiRequest<PreparedApprove>("/api/admin/prepare-approve", {
-    method: "POST",
-    token,
-    body: { allowanceLamports },
-  });
-}
-
-export function prepareFundFee(
+export function prepareFundWallet(
   token: string,
   lamports: string,
   from?: string,
-): Promise<PreparedFundFee> {
-  return apiRequest<PreparedFundFee>("/api/admin/prepare-fund-fee", {
+): Promise<PreparedFundWallet> {
+  return apiRequest<PreparedFundWallet>("/api/admin/prepare-fund-wallet", {
     method: "POST",
     token,
     body: { lamports, ...(from ? { from } : {}) },

@@ -1,3 +1,5 @@
+import { formatAlienBech32, normalizeAlienAddress } from './alien-address.js';
+
 export const ALIEN_DECIMALS = 9;
 export const USD_DECIMALS = 6;
 export const SOL_DECIMALS = 9;
@@ -21,9 +23,9 @@ export const MAX_PRICE_DRIFT_PERCENT = 2n;
 
 // Minimum rent-exempt balance for a new empty Solana system account (0 bytes).
 export const MIN_NEW_ACCOUNT_RENT_LAMPORTS = 890_880n;
+// Minimum fee buffer kept back when checking whether the payout wallet can fund a transfer.
+export const MIN_PAYOUT_FEE_BUFFER_LAMPORTS = 15_000n;
 
-export const WSOL_MINT_DEFAULT = 'So11111111111111111111111111111111111111112';
-export const DEFAULT_TREASURY_OWNER = 'FtL6v99sDn627cB7GUzg5Xke7SdawmSw8ELErxKYXWBb';
 export const DEFAULT_MINIAPP_ADDRESS = '';
 export const DEFAULT_SSO_BASE_URL = 'https://sso.alien-api.com';
 export const SUPPORTED_WEBHOOK_VERSION = '3';
@@ -34,6 +36,18 @@ export const DEFAULT_MIN_USD_UNITS = 10_000n; // $0.01 equivalent
 export const DEFAULT_ORDER_TTL_SECONDS = 900; // 15 minutes (payment UI times out at 2 min)
 export const DEFAULT_MAX_PENDING_ORDERS = 3;
 export const DEFAULT_PRIORITY_FEE_MICROLAMPORTS = 2_000;
+
+export function estimatePayoutFeeLamports(
+  priorityFeeMicroLamports = DEFAULT_PRIORITY_FEE_MICROLAMPORTS,
+) {
+  const baseFee = 5_000n;
+  const micro = BigInt(Math.max(0, Number(priorityFeeMicroLamports) || 0));
+  const priorityFee = (micro * 200_000n + 999_999n) / 1_000_000n;
+  const computed = baseFee + priorityFee;
+  return computed > MIN_PAYOUT_FEE_BUFFER_LAMPORTS
+    ? computed
+    : MIN_PAYOUT_FEE_BUFFER_LAMPORTS;
+}
 
 function parseBigIntEnv(value, fallback) {
   const raw = String(value ?? '').trim();
@@ -92,18 +106,20 @@ export function getMiniappAddress(env) {
   return String(env?.ALIEN_MINIAPP_ADDRESS ?? DEFAULT_MINIAPP_ADDRESS).trim();
 }
 
-/** The Alien provider address that receives ALIEN payments and is the JWT audience. */
+/**
+ * The Alien provider address that receives ALIEN payments (normalized to
+ * 32-char lowercase hex whether configured as hex or `aln1...` Bech32).
+ */
 export function getPaymentRecipient(env) {
   const override = String(env?.ALIEN_PAYMENT_RECIPIENT ?? '').trim();
-  return override || getMiniappAddress(env);
+  const raw = override || getMiniappAddress(env);
+  if (!raw) return '';
+  return normalizeAlienAddress(raw) ?? raw;
 }
 
-export function getWsolMint(env) {
-  return String(env?.WSOL_MINT ?? '').trim() || WSOL_MINT_DEFAULT;
-}
-
-export function getDefaultTreasuryOwner(env) {
-  return String(env?.TREASURY_OWNER ?? '').trim() || DEFAULT_TREASURY_OWNER;
+export function getPaymentRecipientBech32(env) {
+  const recipient = getPaymentRecipient(env);
+  return recipient ? formatAlienBech32(recipient) : null;
 }
 
 export function getAdminAlienIds(env) {

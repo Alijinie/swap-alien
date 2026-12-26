@@ -1,3 +1,4 @@
+import { alienAddressesEqual } from './alien-address.js';
 import {
   areTestWebhooksEnabled,
   getPaymentRecipient,
@@ -61,7 +62,7 @@ export function validatePaymentPayload(payload, order, env) {
   if (!recipient) {
     return 'Payment recipient is not configured on the server';
   }
-  if (String(payload?.recipient ?? '') !== recipient) {
+  if (!alienAddressesEqual(payload?.recipient, recipient)) {
     return 'Payload recipient does not match the configured provider address';
   }
   if (String(payload?.amount ?? '') !== String(order.alien_units)) {

@@ -8,9 +8,9 @@ import {
   expirePendingOrders,
   getOrderRow,
   getQuotaSummary,
-  getTreasurySettings,
   serializeOrder,
 } from '../src/store.js';
+import { getPayoutWalletPubkey } from '../src/solana.js';
 import { processCron, retryOrderByAdmin } from '../src/payout.js';
 import { handlePaymentWebhook } from '../src/webhook.js';
 import {
@@ -21,13 +21,17 @@ import {
 
 const PAYOUT_ADDRESS = '11111111111111111111111111111111';
 const SOL_PRICE_200_USD = 200_000_000n;
+const RECIPIENT_HEX = '0000000101000000000044a435d92572';
+const RECIPIENT_BECH32 = 'aln1qqqqqqgpqqqqqqqqgjjrtkf9wgjy4auw';
 
 function makeEnv(overrides = {}) {
   const DB = createTestD1();
   const keys = createWebhookKeys();
   const env = {
     DB,
-    ALIEN_MINIAPP_ADDRESS: 'a'.repeat(32),
+    ALIEN_MINIAPP_ADDRESS: '0000000e04000000000021faa0b3c6bd',
+    ALIEN_PAYMENT_RECIPIENT: RECIPIENT_HEX,
+    DELEGATE_PUBKEY: '9bEdMtXpTtGkr3VQJBCnQdz9RqAArqLQv3c8R8HSFpgb',
     WEBHOOK_PUBLIC_KEY: keys.publicKeyHex,
     SOL_PRICE_USD_MICROS: SOL_PRICE_200_USD.toString(),
     ...overrides,
@@ -54,7 +58,7 @@ async function makeOrder(
 function paymentPayload(env, order, overrides = {}) {
   return {
     invoice: order.invoice,
-    recipient: env.ALIEN_MINIAPP_ADDRESS,
+    recipient: env.ALIEN_PAYMENT_RECIPIENT || env.ALIEN_MINIAPP_ADDRESS,
     amount: order.alien_units,
     network: 'alien',
     decimals: 9,
@@ -65,13 +69,25 @@ function paymentPayload(env, order, overrides = {}) {
   };
 }
 
-test('default treasury owner is FtL6v99sDn627cB7GUzg5Xke7SdawmSw8ELErxKYXWBb with derived wSOL ATA', async () => {
-  const { env } = makeEnv();
-  const treasury = await getTreasurySettings(env.DB, env);
-  assert.equal(treasury.owner, 'FtL6v99sDn627cB7GUzg5Xke7SdawmSw8ELErxKYXWBb');
-  assert.ok(treasury.tokenAccount && treasury.tokenAccount.length > 30);
-  assert.equal(treasury.isDefaultOwner, true);
-  assert.equal(treasury.isDefaultTokenAccount, true);
+test('payout wallet resolves from DELEGATE_PUBKEY and webhook accepts Bech32 recipient', async () => {
+  const { env, keys } = makeEnv();
+  assert.equal(
+    getPayoutWalletPubkey(env),
+    '9bEdMtXpTtGkr3VQJBCnQdz9RqAArqLQv3c8R8HSFpgb',
+  );
+  const order = await makeOrder(env, { usdUnits: '250000' });
+  const payload = paymentPayload(env, order, { recipient: RECIPIENT_BECH32 });
+  const result = await handlePaymentWebhook(
+    makeSignedWebhookRequest(payload, keys),
+    env,
+    null,
+    5000,
+  );
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body, { success: true, status: 'paid' });
+  const row = await getOrderRow(env.DB, order.invoice);
+  assert.equal(row.status, 'payout_failed');
+  assert.match(row.failure_reason, /SOLANA_RPC_URL/);
 });
 
 test('order creation reserves USD-equivalent quota, stores SOL lamports, and cancel releases it', async () => {
