@@ -1,0 +1,35 @@
+name = "swap-alien-api"
+main = "src/index.js"
+compatibility_date = "2025-09-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+
+[triggers]
+crons = ["* * * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "swap-alien-db"
+database_id = "2b13506c-e979-45f7-b247-a69872365f69"
+
+[vars]
+ALIEN_MINIAPP_ADDRESS = "0000000e04000000000021faa0b3c6bd"
+ALIEN_PAYMENT_RECIPIENT = ""
+ALIEN_SSO_BASE_URL = "https://sso.alien-api.com"
+ALLOWED_ORIGINS = "https://alijinie.github.io"
+USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+MAX_USDC_UNITS_PER_TX = "1000000"
+MAX_USDC_UNITS_PER_USER = "1000000"
+MIN_USDC_UNITS = "10000"
+ORDER_TTL_SECONDS = "900"
+MAX_PENDING_ORDERS_PER_USER = "3"
+PRIORITY_FEE_MICROLAMPORTS = "2000"
+ALLOW_TEST_WEBHOOKS = "false"
+ENABLE_TEST_ORDERS = "false"
+ADMIN_ALIEN_IDS = "alien.id/alijinie"
+DELEGATE_PUBKEY = "9bEdMtXpTtGkr3VQJBCnQdz9RqAArqLQv3c8R8HSFpgb"
+
+# Secrets (set with `npx wrangler secret put <NAME>`):
+#   WEBHOOK_PUBLIC_KEY   Alien Dev Portal payment webhook Ed25519 public key (hex)
+#   DELEGATE_SECRET_KEY  base64 (or JSON byte array) 64-byte secret key of the USDC delegate
+#   SOLANA_RPC_URL       mainnet HTTPS Solana RPC endpoint (Helius/QuickNode/etc.)
