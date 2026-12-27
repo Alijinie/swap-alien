@@ -5,8 +5,7 @@ An Alien mini app that lets users sell native Aliencoin (ALIEN) for **native Sol
 - **Frontend**: Next.js static export on GitHub Pages (`https://alijinie.github.io/swap-alien/`)
 - **Backend**: Cloudflare Worker `swap-alien-api` with a D1 database and a 1-minute cron trigger
 - **Wallet**: Alien SSO (`@alien-id/miniapps-auth-client`), Alien Payment request (`@alien-id/miniapps-react`), and the Alien Solana wallet (`@alien-id/miniapps-solana-provider`)
-- **Payout wallet**: `9bEdMtXpTtGkr3VQJBCnQdz9RqAArqLQv3c8R8HSFpgb` (holds native SOL directly; sends a single `SystemProgram.transfer` per paid order)
-- **ALIEN payment recipient**: `aln1qqqqqqgpqqqqqqqqgjjrtkf9wgjy4auw` (`0000000101000000000044a435d92572`)
+
 
 ## How it works
 
