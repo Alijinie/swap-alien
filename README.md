@@ -2,8 +2,6 @@
 
 An Alien mini app that lets users sell native Aliencoin (ALIEN) for **native Solana mainnet SOL**, valued at **$0.1001 per ALIEN** using live SOL/USD spot pricing.
 
-- **Frontend**: Next.js static export on GitHub Pages (`https://alijinie.github.io/swap-alien/`)
-- **Backend**: Cloudflare Worker `swap-alien-api` with a D1 database and a 1-minute cron trigger
 - **Wallet**: Alien SSO (`@alien-id/miniapps-auth-client`), Alien Payment request (`@alien-id/miniapps-react`), and the Alien Solana wallet (`@alien-id/miniapps-solana-provider`)
 
 
